@@ -178,6 +178,32 @@ export async function dbQuery(sql, params = []) {
 }
 
 /**
+ * Все запросы транзакции выполняются на одном соединении, включая pool max=1.
+ * @template T
+ * @param {(client: import("pg").PoolClient) => Promise<T>} run
+ * @returns {Promise<T>}
+ */
+export async function dbTransaction(run) {
+    const client = await getDatabasePool().connect();
+    let releaseError;
+    try {
+        await client.query("BEGIN");
+        const result = await run(client);
+        await client.query("COMMIT");
+        return result;
+    } catch (error) {
+        try {
+            await client.query("ROLLBACK");
+        } catch (rollbackError) {
+            releaseError = rollbackError;
+        }
+        throw error;
+    } finally {
+        client.release(releaseError);
+    }
+}
+
+/**
  * Проверить подключение и создать таблицы
  */
 export async function initDatabase() {

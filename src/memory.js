@@ -1,11 +1,10 @@
-import fs from "node:fs";
-
 import {
     initDatabase,
     isDatabaseConfigured,
     dbQuery
 } from "./database.js";
-import { dataPath, dataRoot } from "./utils/dataDir.js";
+import { dataPath } from "./utils/dataDir.js";
+import { readJsonStore, updateJsonStore } from "./utils/jsonStore.js";
 /**
  * @typedef {Object<string, string[]>} MemoryStore
  */
@@ -47,41 +46,8 @@ import { dataPath, dataRoot } from "./utils/dataDir.js";
 // пересборку кода при деплое, как и загрузки/exports.
 const MEMORY_FILE = dataPath("memory.json");
 
-/** @type {MemoryStore} */
-let store = load();
 /** @type {boolean} */
 let databaseReady = false;
-
-/**
- * @returns {Object<string, string[]>}
- */
-function load() {
-  if (!fs.existsSync(MEMORY_FILE)) {
-    return {};
-  }
-
-  const raw = fs.readFileSync(MEMORY_FILE, "utf8");
-
-  if (!raw.trim()) {
-    return {};
-  }
-
-  return JSON.parse(raw);
-}
-
-/**
- * @returns {void}
- */
-function persistFile() {
-  // DATA_DIR может указывать на ещё не созданную директорию на свежем диске —
-  // без этого первая же запись падала бы с ENOENT.
-  fs.mkdirSync(dataRoot(), { recursive: true });
-  fs.writeFileSync(
-    MEMORY_FILE,
-    JSON.stringify(store, null, 2),
-    "utf8"
-  );
-}
 
 /**
  * @param {string | number} chatId
@@ -123,14 +89,13 @@ await dbQuery(      "INSERT INTO memories (chat_id, content) VALUES ($1, $2);",
 
   const key = getKey(chatId);
 
-  if (!store[key]) {
-    store[key] = [];
-  }
-
-  store[key].push(text);
-  persistFile();
-
-  return true;
+  return updateJsonStore(MEMORY_FILE, store => {
+    if (!store[key]) {
+      store[key] = [];
+    }
+    store[key].push(text);
+    return true;
+  });
 }
 
 /**
@@ -152,7 +117,7 @@ const result = await dbQuery(      `
   }
 
   const key = getKey(chatId);
-
+  const store = await readJsonStore(MEMORY_FILE);
   return [...(store[key] || [])];
 }
 
@@ -171,10 +136,10 @@ await dbQuery(      "DELETE FROM memories WHERE chat_id = $1;",
 
   const key = getKey(chatId);
 
-  store[key] = [];
-  persistFile();
-
-  return true;
+  return updateJsonStore(MEMORY_FILE, store => {
+    store[key] = [];
+    return true;
+  });
 }
 
 /**
@@ -210,17 +175,15 @@ export async function remove(index, chatId = "default") {
   }
 
   const key = getKey(chatId);
-  const memories = store[key] || [];
-
-  if (index >= memories.length) {
-    return false;
-  }
-
-  memories.splice(index, 1);
-  store[key] = memories;
-  persistFile();
-
-  return true;
+  return updateJsonStore(MEMORY_FILE, store => {
+    const memories = store[key] || [];
+    if (index >= memories.length) {
+      return false;
+    }
+    memories.splice(index, 1);
+    store[key] = memories;
+    return true;
+  });
 }
 
 /**
@@ -258,19 +221,16 @@ export async function removeByText(text, chatId = "default") {
   }
 
   const key = getKey(chatId);
-  const memories = store[key] || [];
-
-  const index = memories.findIndex(
-    item => String(item).trim().toLowerCase() === normalizedText
-  );
-
-  if (index === -1) {
-    return false;
-  }
-
-  memories.splice(index, 1);
-  store[key] = memories;
-  persistFile();
-
-  return true;
+  return updateJsonStore(MEMORY_FILE, store => {
+    const memories = store[key] || [];
+    const index = memories.findIndex(
+      item => String(item).trim().toLowerCase() === normalizedText
+    );
+    if (index === -1) {
+      return false;
+    }
+    memories.splice(index, 1);
+    store[key] = memories;
+    return true;
+  });
 }

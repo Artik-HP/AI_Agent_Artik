@@ -1,11 +1,11 @@
-import fs from "node:fs";
-
 import {
   initDatabase,
   isDatabaseConfigured,
-  dbQuery
+  dbQuery,
+  dbTransaction
 } from "./database.js";
-import { dataPath, dataRoot } from "./utils/dataDir.js";
+import { dataPath } from "./utils/dataDir.js";
+import { readJsonStore, updateJsonStore } from "./utils/jsonStore.js";
 
 /**
  * @typedef {Object} ProjectTask
@@ -31,36 +31,8 @@ import { dataPath, dataRoot } from "./utils/dataDir.js";
 const PROJECTS_FILE = dataPath("projects.json");
 const DEFAULT_STATUS = "новый";
 
-/** @type {ProjectStore} */
-let store = load();
 /** @type {boolean} */
 let databaseReady = false;
-
-/**
- * @returns {ProjectStore}
- */
-function load() {
-  if (!fs.existsSync(PROJECTS_FILE)) {
-    return {};
-  }
-
-  const raw = fs.readFileSync(PROJECTS_FILE, "utf8");
-
-  if (!raw.trim()) {
-    return {};
-  }
-
-  return JSON.parse(raw);
-}
-
-function persistFile() {
-  fs.mkdirSync(dataRoot(), { recursive: true });
-  fs.writeFileSync(
-    PROJECTS_FILE,
-    JSON.stringify(store, null, 2),
-    "utf8"
-  );
-}
 
 /**
  * @param {string | number} chatId
@@ -84,6 +56,21 @@ async function shouldUseDatabase() {
   }
 
   return true;
+}
+
+/**
+ * Сериализует изменения проектов чата между процессами. Проверка наличия,
+ * чтение задач и запись должны находиться в одной транзакции.
+ * @template T
+ * @param {string | number} chatId
+ * @param {(client: import("pg").PoolClient) => Promise<T>} run
+ * @returns {Promise<T>}
+ */
+function withProjectTransaction(chatId, run) {
+  return dbTransaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('projects'), hashtext($1));", [getKey(chatId)]);
+    return run(client);
+  });
 }
 
 /**
@@ -132,7 +119,7 @@ export async function listProjects(chatId = "default") {
   }
 
   const key = getKey(chatId);
-
+  const store = await readJsonStore(PROJECTS_FILE);
   return [...(store[key] || [])];
 }
 
@@ -162,47 +149,53 @@ export async function getProject(chatId, name) {
  */
 export async function createProject(chatId, name) {
   const trimmedName = String(name || "").trim();
-  const existing = await getProject(chatId, trimmedName);
-
-  if (existing) {
-    return { created: false, project: existing };
-  }
-
   const now = new Date().toISOString();
 
   if (await shouldUseDatabase()) {
-    const result = await dbQuery(
-      `
-        INSERT INTO projects (chat_id, name, stack, status, tasks, created_at, updated_at)
-        VALUES ($1, $2, '', $3, '[]'::jsonb, NOW(), NOW())
-        RETURNING name, stack, status, tasks, created_at, updated_at;
-      `,
-      [getKey(chatId), trimmedName, DEFAULT_STATUS]
-    );
+    return withProjectTransaction(chatId, async client => {
+      const existing = await client.query(
+        "SELECT * FROM projects WHERE chat_id = $1 AND LOWER(TRIM(name)) = LOWER($2) ORDER BY id LIMIT 1;",
+        [getKey(chatId), trimmedName]
+      );
+      if (existing.rows.length) {
+        return { created: false, project: rowToProject(existing.rows[0]) };
+      }
+      const result = await client.query(
+        `
+          INSERT INTO projects (chat_id, name, stack, status, tasks, created_at, updated_at)
+          VALUES ($1, $2, '', $3, '[]'::jsonb, NOW(), NOW())
+          RETURNING name, stack, status, tasks, created_at, updated_at;
+        `,
+        [getKey(chatId), trimmedName, DEFAULT_STATUS]
+      );
 
-    return { created: true, project: rowToProject(result.rows[0]) };
+      return { created: true, project: rowToProject(result.rows[0]) };
+    });
   }
 
   const key = getKey(chatId);
 
-  if (!store[key]) {
-    store[key] = [];
-  }
+  return updateJsonStore(PROJECTS_FILE, store => {
+    if (!store[key]) {
+      store[key] = [];
+    }
+    const existing = store[key].find(project => normalizeName(project.name) === normalizeName(trimmedName));
+    if (existing) {
+      return { created: false, project: existing };
+    }
+    /** @type {Project} */
+    const project = {
+      name: trimmedName,
+      stack: "",
+      status: DEFAULT_STATUS,
+      tasks: [],
+      createdAt: now,
+      updatedAt: now
+    };
 
-  /** @type {Project} */
-  const project = {
-    name: trimmedName,
-    stack: "",
-    status: DEFAULT_STATUS,
-    tasks: [],
-    createdAt: now,
-    updatedAt: now
-  };
-
-  store[key].push(project);
-  persistFile();
-
-  return { created: true, project };
+    store[key].push(project);
+    return { created: true, project };
+  });
 }
 
 /**
@@ -219,40 +212,41 @@ async function updateProject(chatId, name, mutate) {
   }
 
   if (await shouldUseDatabase()) {
-    const project = await getProject(chatId, name);
+    return withProjectTransaction(chatId, async client => {
+      const current = await client.query(
+        "SELECT * FROM projects WHERE chat_id = $1 AND LOWER(TRIM(name)) = $2 ORDER BY id LIMIT 1 FOR UPDATE;",
+        [getKey(chatId), target]
+      );
+      if (!current.rows.length) {
+        return null;
+      }
+      const project = rowToProject(current.rows[0]);
+      mutate(project);
+      const result = await client.query(
+        `
+          UPDATE projects
+          SET stack = $3, status = $4, tasks = $5::jsonb, updated_at = NOW()
+          WHERE chat_id = $1 AND id = $2
+          RETURNING name, stack, status, tasks, created_at, updated_at;
+        `,
+        [getKey(chatId), current.rows[0].id, project.stack, project.status, JSON.stringify(project.tasks)]
+      );
 
-    if (!project) {
-      return null;
-    }
-
-    mutate(project);
-
-    const result = await dbQuery(
-      `
-        UPDATE projects
-        SET stack = $3, status = $4, tasks = $5::jsonb, updated_at = NOW()
-        WHERE chat_id = $1 AND LOWER(name) = LOWER($2)
-        RETURNING name, stack, status, tasks, created_at, updated_at;
-      `,
-      [getKey(chatId), name, project.stack, project.status, JSON.stringify(project.tasks)]
-    );
-
-    return result.rowCount > 0 ? rowToProject(result.rows[0]) : null;
+      return result.rowCount > 0 ? rowToProject(result.rows[0]) : null;
+    });
   }
 
   const key = getKey(chatId);
-  const projects = store[key] || [];
-  const project = projects.find(item => normalizeName(item.name) === target);
-
-  if (!project) {
-    return null;
-  }
-
-  mutate(project);
-  project.updatedAt = new Date().toISOString();
-  persistFile();
-
-  return project;
+  return updateJsonStore(PROJECTS_FILE, store => {
+    const projects = store[key] || [];
+    const project = projects.find(item => normalizeName(item.name) === target);
+    if (!project) {
+      return null;
+    }
+    mutate(project);
+    project.updatedAt = new Date().toISOString();
+    return project;
+  });
 }
 
 /**
@@ -335,27 +329,26 @@ export async function deleteProject(chatId, name) {
   }
 
   if (await shouldUseDatabase()) {
-    const result = await dbQuery(
-      "DELETE FROM projects WHERE chat_id = $1 AND LOWER(name) = LOWER($2);",
-      [getKey(chatId), name]
-    );
-
-    return (result.rowCount ?? 0) > 0;
+    return withProjectTransaction(chatId, async client => {
+      const result = await client.query(
+        "DELETE FROM projects WHERE chat_id = $1 AND LOWER(TRIM(name)) = $2;",
+        [getKey(chatId), target]
+      );
+      return (result.rowCount ?? 0) > 0;
+    });
   }
 
   const key = getKey(chatId);
-  const projects = store[key] || [];
-  const index = projects.findIndex(item => normalizeName(item.name) === target);
-
-  if (index === -1) {
-    return false;
-  }
-
-  projects.splice(index, 1);
-  store[key] = projects;
-  persistFile();
-
-  return true;
+  return updateJsonStore(PROJECTS_FILE, store => {
+    const projects = store[key] || [];
+    const index = projects.findIndex(item => normalizeName(item.name) === target);
+    if (index === -1) {
+      return false;
+    }
+    projects.splice(index, 1);
+    store[key] = projects;
+    return true;
+  });
 }
 
 /**
@@ -366,15 +359,16 @@ export async function deleteProject(chatId, name) {
  */
 export async function clearProjects(chatId = "default") {
   if (await shouldUseDatabase()) {
-    await dbQuery("DELETE FROM projects WHERE chat_id = $1;", [getKey(chatId)]);
-
-    return true;
+    return withProjectTransaction(chatId, async client => {
+      await client.query("DELETE FROM projects WHERE chat_id = $1;", [getKey(chatId)]);
+      return true;
+    });
   }
 
   const key = getKey(chatId);
 
-  store[key] = [];
-  persistFile();
-
-  return true;
+  return updateJsonStore(PROJECTS_FILE, store => {
+    store[key] = [];
+    return true;
+  });
 }

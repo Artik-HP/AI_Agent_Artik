@@ -20,11 +20,14 @@ function findProjectRoot(startDir = process.cwd()) {
 
 const PROJECT_ROOT = findProjectRoot();
 
-const INCLUDE_DIRS = ["src", "test"];
+const INCLUDE_DIRS = ["src", "public", "test"];
 const ROOT_FILES = [
+  "AGENTS.md",
   "index.js",
   "package.json",
   "README.md",
+  "config.yaml",
+  "ecosystem.config.cjs",
   "jsconfig.json",
   "eslint.config.js"
 ];
@@ -41,13 +44,16 @@ const EXCLUDED_DIRS = new Set([
 
 const SOURCE_EXTENSIONS = new Set([
   ".cjs",
+  ".css",
+  ".html",
   ".js",
   ".json",
   ".jsx",
   ".md",
   ".mjs",
   ".ts",
-  ".tsx"
+  ".tsx",
+  ".yaml"
 ]);
 
 const MAX_FILE_CHARS = 8000;
@@ -155,35 +161,60 @@ export async function analyzeCodebase() {
   const sections = [];
   const includedFiles = [];
   const truncatedFiles = [];
-  let totalChars = 0;
+  const sources = files.map(file => ({
+    ...file,
+    rawCode: fs.readFileSync(file.absolutePath, "utf8"),
+    budget: 0,
+    // Тесты тоже видны, но основной бюджет отдаём работающему приложению.
+    weight: /^(?:index\.js|src\/(?:agent|telegram|web|memory|projects|database|routerAgent)\.js|src\/tools\/index\.js)$/.test(file.relativePath)
+      ? 4 : file.relativePath.startsWith("test/") ? 0.5 : 1
+  }));
+  let remainingChars = MAX_TOTAL_CHARS;
+  let pending = sources.filter(file => file.rawCode.length > 0);
 
-  for (const file of files) {
-    if (totalChars >= MAX_TOTAL_CHARS) {
+  // Распределяем бюджет между всеми файлами. Алфавитный порядок больше не
+  // позволяет README и первым src-файлам вытеснить инструменты и веб-слой.
+  while (remainingChars > 0 && pending.length) {
+    const totalWeight = pending.reduce((sum, file) => sum + file.weight, 0);
+    const available = remainingChars;
+    for (const file of pending) {
+      const extra = Math.min(
+        Math.max(1, Math.floor(available * file.weight / totalWeight)),
+        Math.min(MAX_FILE_CHARS, file.rawCode.length) - file.budget,
+        remainingChars
+      );
+      file.budget += extra;
+      remainingChars -= extra;
+    }
+    pending = pending.filter(file => file.budget < Math.min(MAX_FILE_CHARS, file.rawCode.length));
+  }
+
+  for (const file of sources) {
+    if (!file.budget && file.rawCode.length) {
       truncatedFiles.push(`${file.relativePath} (not included: total limit)`);
       continue;
     }
-
-    const rawCode = fs.readFileSync(file.absolutePath, "utf8");
-    const remainingChars = MAX_TOTAL_CHARS - totalChars;
-    const codeLimit = Math.min(MAX_FILE_CHARS, remainingChars);
-    const code = rawCode.slice(0, codeLimit);
-
-    if (rawCode.length > code.length) {
-      const reason = code.length < MAX_FILE_CHARS
-        ? "total limit"
-        : "file limit";
-
-      truncatedFiles.push(`${file.relativePath} (${reason})`);
+    let code = file.rawCode;
+    if (file.rawCode.length > file.budget) {
+      truncatedFiles.push(`${file.relativePath} (excerpts: ${file.budget}/${file.rawCode.length} chars)`);
+      // Берём фрагменты из начала, середины и конца, а не только шапку файла.
+      const excerpts = [];
+      let used = 0;
+      const count = Math.min(4, file.budget);
+      for (let index = 0; index < count; index++) {
+        const size = Math.floor((file.budget - used) / (count - index));
+        const offset = count === 1 ? 0 : Math.floor(index * (file.rawCode.length - size) / (count - 1));
+        const nextLine = file.rawCode.indexOf("\n", offset) + 1;
+        const start = index > 0 && index < count - 1 && nextLine > offset &&
+          nextLine - offset < size / 4 && nextLine + size <= file.rawCode.length ? nextLine : offset;
+        const end = start + size;
+        excerpts.push(`[EXCERPT chars ${start + 1}-${Math.min(end, file.rawCode.length)}]\n${file.rawCode.slice(start, end)}`);
+        used += size;
+      }
+      code = excerpts.join("\n\n[OMITTED CODE]\n\n");
     }
-
-    sections.push(`FILE: ${file.relativePath}
-
-${code}
-
-========================`);
-
+    sections.push(`FILE: ${file.relativePath}\n\n${code}\n\n========================`);
     includedFiles.push(file.relativePath);
-    totalChars += code.length;
   }
 
   return `CODEBASE SNAPSHOT
@@ -192,6 +223,7 @@ Files found: ${files.length}
 Files included: ${includedFiles.length}
 Limits: ${MAX_FILE_CHARS} chars per file, ${MAX_TOTAL_CHARS} chars total
 Truncated: ${truncatedFiles.length ? truncatedFiles.join(", ") : "no"}
+Coverage: files marked as excerpts are incomplete. Missing code is not evidence that a function or check does not exist. Do not claim a full audit from excerpts.
 
 FILE TREE:
 ${formatTree(files)}
