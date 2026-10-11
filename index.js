@@ -70,7 +70,9 @@ async function main() {
     keepWebServer = await runCli();
   } finally {
     if (!keepWebServer) {
-      await new Promise(resolve => webServer.close(resolve));
+      if (webServer) {
+        await new Promise(resolve => webServer.close(resolve));
+      }
       await closeDatabase();
     }
   }
@@ -168,18 +170,30 @@ function resolveHttpPort(value) {
 
 const HTTP_PORT = resolveHttpPort(process.env.PORT);
 
+// По умолчанию сервер поднимается всегда: на нём держатся health-check Render
+// и кнопка «🖥 Веб-версия» в одно-процессной схеме (ecosystem.config.cjs,
+// systemd-юнит). Но второй процесс на том же хосте (например, отдельный
+// pm2-процесс с --telegram рядом с процессом веб-интерфейса) не должен
+// занимать тот же PORT: EADDRINUSE ниже заканчивается process.exit(1) и
+// бесконечным перезапуском. Для такого процесса сервер отключается явно.
+const WEB_SERVER_DISABLED = /^(1|true|yes|on)$/i.test(process.env.DISABLE_WEB_SERVER ?? "");
+
 // Тот же порт, что Render проверяет health-check'ом, теперь отдаёт и
 // веб-интерфейс: заглушку на "жив ли процесс" заменил настоящий продукт.
-const webApp = createWebApp();
+const webApp = WEB_SERVER_DISABLED ? null : createWebApp();
 
-const webServer = webApp.listen(HTTP_PORT, "0.0.0.0", () => {
+const webServer = webApp?.listen(HTTP_PORT, "0.0.0.0", () => {
   const address = webServer.address();
   const boundPort = typeof address === "object" && address ? address.port : HTTP_PORT;
 
   logInfo(`🌐 Веб-интерфейс и health-check на порту ${boundPort}`);
 });
 
-webServer.on("error", error => {
+if (WEB_SERVER_DISABLED) {
+  logInfo("🌐 Веб-сервер отключён (DISABLE_WEB_SERVER): порт не занимаем.");
+}
+
+webServer?.on("error", error => {
   logError("Не удалось запустить веб-сервер:", error);
   process.exit(1);
 });
@@ -187,10 +201,19 @@ webServer.on("error", error => {
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.once(signal, () => {
     process.stdin.pause();
-    webServer.close(async () => {
+
+    const shutdown = async () => {
       await closeDatabase();
       process.exit(0);
-    });
+    };
+
+    if (webServer) {
+      webServer.close(() => {
+        void shutdown();
+      });
+    } else {
+      void shutdown();
+    }
   });
 }
 

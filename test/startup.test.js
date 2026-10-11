@@ -36,6 +36,50 @@ test("missing Telegram token causes a failed exit without a lingering healthy se
   assert.match(result.output, /TELEGRAM_BOT_TOKEN не найден/);
 });
 
+test("DISABLE_WEB_SERVER lets a second process start while PORT is already taken", async t => {
+  // Тот же адрес, что слушает index.js (0.0.0.0): на Windows пересечение
+  // 127.0.0.1 и 0.0.0.0 не считается конфликтом, и тест ничего бы не проверял.
+  const occupied = net.createServer().listen(0, "0.0.0.0");
+  await new Promise(resolve => occupied.once("listening", resolve));
+  t.after(() => occupied.close());
+  const port = occupied.address().port;
+
+  function run(extraEnv) {
+    const child = spawn(process.execPath, [entry], {
+      cwd: process.cwd(),
+      env: { ...process.env, PORT: String(port), ...extraEnv },
+      windowsHide: true
+    });
+    const state = { child, output: "", exitCode: null };
+    child.stdout.on("data", data => { state.output += data; });
+    child.stderr.on("data", data => { state.output += data; });
+    state.exited = new Promise(resolve => child.on("exit", code => { state.exitCode = code; resolve(); }));
+    child.stdin.end();
+    return state;
+  }
+
+  const withoutFlag = run({ DISABLE_WEB_SERVER: "" });
+  t.after(() => withoutFlag.child.kill());
+  await Promise.race([withoutFlag.exited, new Promise(resolve => setTimeout(resolve, 10000))]);
+  assert.equal(withoutFlag.exitCode, 1, withoutFlag.output);
+  assert.match(withoutFlag.output, /Не удалось запустить веб-сервер/);
+
+  // С флагом процесс не падает на занятом порту. Жив он остаётся или штатно
+  // завершается (CLI без БД нечем удерживать) — зависит от окружения, поэтому
+  // проверяем только отсутствие падения с кодом 1.
+  const withFlag = run({ DISABLE_WEB_SERVER: "1" });
+  t.after(() => withFlag.child.kill());
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error(`Нет сообщения об отключённом сервере: ${withFlag.output}`)), 10000);
+    withFlag.child.stdout.on("data", data => {
+      if (String(data).includes("Веб-сервер отключён")) { clearTimeout(timeout); resolve(); }
+    });
+  });
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  assert.notEqual(withFlag.exitCode, 1, withFlag.output);
+  assert.doesNotMatch(withFlag.output, /Не удалось запустить веб-сервер/);
+});
+
 test("closed stdin in a process manager keeps the web server available", async t => {
   const probe = net.createServer().listen(0, "127.0.0.1");
   await new Promise(resolve => probe.once("listening", resolve));
