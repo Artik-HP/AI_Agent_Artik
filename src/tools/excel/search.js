@@ -182,7 +182,7 @@ export function getCell(row, aliases) {
     return "";
   }
 
-  return String(row[column] || "").trim();
+  return String(row[column] ?? "").trim();
 }
 
 /**
@@ -205,9 +205,13 @@ export function parseNumber(value) {
   // запятую на точку, получалось «1.234,567» и число молча становилось
   // null — то есть нулём в отчёте.
   const commas = (raw.match(/,/g) || []).length;
-  const normalized = commas === 0
+  const normalized = raw.includes(",") && raw.includes(".")
+    ? raw.lastIndexOf(",") > raw.lastIndexOf(".")
+      ? raw.replace(/\./g, "").replace(",", ".")
+      : raw.replace(/,/g, "")
+    : commas === 0
     ? raw.replace(/,/g, "")
-    : commas > 1 || raw.includes(".")
+    : commas > 1
       ? raw.replace(/,/g, "")
       : raw.replace(",", ".");
   const number = Number(normalized);

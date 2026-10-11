@@ -80,6 +80,10 @@ export async function analyzeResults(userQuery, toolName, rawResult) {
     return "Инструмент не вернул данных для анализа.";
   }
 
+  if (!process.env.OPENROUTER_API_KEY) {
+    return normalizedResult;
+  }
+
   /** @type {Message[]} */
   const messages = [
     {

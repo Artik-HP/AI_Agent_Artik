@@ -46,6 +46,7 @@ export async function askModel(messages, selectedModel) {
     "https://openrouter.ai/api/v1/chat/completions",
     {
       method: "POST",
+      signal: AbortSignal.timeout(120000),
 
       headers: {
         "Content-Type": "application/json",
@@ -60,7 +61,7 @@ export async function askModel(messages, selectedModel) {
   );
 
   /** @type {OpenRouterResponse} */
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
 
   if (!response.ok) {
     throw new Error(
@@ -72,7 +73,7 @@ export async function askModel(messages, selectedModel) {
   const answer =
     data?.choices?.[0]?.message?.content;
 
-  if (!answer) {
+  if (typeof answer !== "string" || !answer.trim()) {
     throw new Error(
       "Модель не вернула ответ."
     );
@@ -117,12 +118,13 @@ export async function askModelForImage(messages, selectedModel) {
         model,
         modalities: ["image", "text"],
         messages
-      })
+      }),
+      signal: AbortSignal.timeout(180000)
     }
   );
 
   /** @type {{ choices?: { message?: ImageResponseMessage }[], error?: { message?: string } }} */
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
 
   if (!response.ok) {
     throw new Error(

@@ -126,10 +126,16 @@ export async function chooseTool(text) {
       role: "user",
       content: text
     }
-  ]);
+  ], process.env.MODEL_ROUTER);
 
   try {
-    return JSON.parse(response);
+    const route = JSON.parse(response);
+    if (!route || typeof route !== "object" || Array.isArray(route) ||
+        typeof route.tool !== "string" || typeof route.input !== "string" ||
+        !["none", "weather", "youtube", "codebase", "search", "webReader", "draw", "excel", "projects"].includes(route.tool)) {
+      return { ...DEFAULT_ROUTE };
+    }
+    return { tool: route.tool, input: route.input };
   } catch {
     return { ...DEFAULT_ROUTE };
   }

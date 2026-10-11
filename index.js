@@ -65,10 +65,14 @@ async function main() {
     return;
   }
 
+  let keepWebServer = false;
   try {
-    await runCli();
+    keepWebServer = await runCli();
   } finally {
-    await closeDatabase();
+    if (!keepWebServer) {
+      await new Promise(resolve => webServer.close(resolve));
+      await closeDatabase();
+    }
   }
 }
 
@@ -86,6 +90,7 @@ async function runCli() {
     prompt: "Ты: "
   });
   const isInteractive = Boolean(input.isTTY && output.isTTY);
+  let requestedExit = false;
 
   try {
     if (isInteractive) {
@@ -97,6 +102,7 @@ async function runCli() {
       const command = message.trim().toLowerCase();
 
       if (EXIT_COMMANDS.has(command)) {
+        requestedExit = true;
         if (isInteractive) {
           console.log("Пока.");
         }
@@ -121,6 +127,9 @@ async function runCli() {
         rl.prompt();
       }
     }
+
+    // В PM2 stdin закрывается сразу: веб-режим должен продолжать работать.
+    return !isInteractive && !requestedExit;
   } finally {
     rl.close();
   }
@@ -142,11 +151,6 @@ try {
   process.exit(1);
 }
 
-main().catch(error => {
-  logError("Ошибка запуска:", error);
-  process.exitCode = 1;
-});
-
 /**
  * PORT иногда приходит не голым числом (например "0.0.0.0:10000" из
  * скопированной docker-строки) — Number.parseInt на таком молча даёт 0,
@@ -159,7 +163,7 @@ function resolveHttpPort(value) {
   const match = String(value ?? "").match(/(\d+)\s*$/);
   const port = match ? Number.parseInt(match[1], 10) : NaN;
 
-  return Number.isInteger(port) && port > 0 ? port : 10000;
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : 10000;
 }
 
 const HTTP_PORT = resolveHttpPort(process.env.PORT);
@@ -173,4 +177,24 @@ const webServer = webApp.listen(HTTP_PORT, "0.0.0.0", () => {
   const boundPort = typeof address === "object" && address ? address.port : HTTP_PORT;
 
   logInfo(`🌐 Веб-интерфейс и health-check на порту ${boundPort}`);
+});
+
+webServer.on("error", error => {
+  logError("Не удалось запустить веб-сервер:", error);
+  process.exit(1);
+});
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.once(signal, () => {
+    process.stdin.pause();
+    webServer.close(async () => {
+      await closeDatabase();
+      process.exit(0);
+    });
+  });
+}
+
+main().catch(error => {
+  logError("Ошибка запуска:", error);
+  process.exit(1);
 });

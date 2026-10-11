@@ -8,6 +8,7 @@ import {
 import { writeReportWorkbook } from "./writer.js";
 import {
   looksLikeMovementReport,
+  readSpreadsheetFile,
   resolveProjectPath,
   toProjectPath
 } from "./reader.js";
@@ -294,7 +295,7 @@ function parseTransferRow(row) {
  * @returns {TransferLine[]}
  */
 function readTransferFile(filePath, fileRoute) {
-  const workbook = xlsx.readFile(resolveProjectPath(filePath), { cellDates: true });
+  const workbook = readSpreadsheetFile(filePath, { cellDates: true });
   /** @type {TransferLine[]} */
   const lines = [];
 
@@ -352,7 +353,7 @@ function readTransferFile(filePath, fileRoute) {
  * @returns {TransferShape}
  */
 function readTransferShape(filePath) {
-  const workbook = xlsx.readFile(resolveProjectPath(filePath), { cellDates: true });
+  const workbook = readSpreadsheetFile(filePath, { cellDates: true });
   let rows = 0;
   let skuRows = 0;
   let maxCells = 0;

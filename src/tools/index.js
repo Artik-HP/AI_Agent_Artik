@@ -112,6 +112,10 @@ projects: {
 };
 
 export function listTools() {
+  const commands = {
+    time: "время", calc: "calc", fileWriter: "/write",
+    fileReader: "прочитай файл", projectTree: "структура проекта", webReader: "прочитай сайт"
+  };
   return Object.entries(tools)
-    .map(([name, tool]) => `/${name} — ${tool.description}`)
+    .map(([name, tool]) => `${commands[name] || `/${name}`} — ${tool.description}`)
     .join("\n")};

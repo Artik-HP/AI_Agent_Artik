@@ -4,9 +4,9 @@ import path from "node:path";
 const SAFE_ROOT = process.cwd();
 
 export async function writeFileTool(input) {
-  const { filePath, content } = input;
+  const { filePath, content } = input || {};
 
-  if (!filePath || !content) {
+  if (typeof filePath !== "string" || !filePath.trim() || typeof content !== "string") {
     return "Нужно указать filePath и content.";
   }
 

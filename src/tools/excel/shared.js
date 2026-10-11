@@ -1,4 +1,5 @@
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 import {
   discoverSpreadsheetFiles,
@@ -46,7 +47,7 @@ export function createTimestamp(date = new Date()) {
     .toISOString()
     .replace(/[-:]/g, "")
     .replace(/\..+$/, "")
-    .replace("T", "-");
+    .replace("T", "-") + `-${randomUUID()}`;
 }
 
 /**
@@ -118,8 +119,11 @@ export function looksLikeGeneratedReport(filePath) {
  * @returns {string[]}
  */
 export function discoverChatFiles(chatId = null) {
+  const ownDir = String(chatId || "").startsWith("web:")
+    ? `data/web/${String(chatId).slice(4)}`
+    : `${TELEGRAM_DIR}/${chatId}`;
   const own = chatId
-    ? discoverSpreadsheetFiles(`${TELEGRAM_DIR}/${chatId}`)
+    ? discoverSpreadsheetFiles(ownDir)
     : [];
 
   if (own.length > 0) {
@@ -127,7 +131,7 @@ export function discoverChatFiles(chatId = null) {
   }
 
   return discoverSpreadsheetFiles(SHARED_DATA_DIR, {
-    skipDirs: [TELEGRAM_DIR]
+    skipDirs: [TELEGRAM_DIR, "data/web"]
   });
 }
 
@@ -223,9 +227,12 @@ export function resolveFiles(request) {
   }
 
   const fromQuery = extractSpreadsheetPaths(request.query);
+  if (fromQuery.length > 0) {
+    return [...new Set(fromQuery)].filter(existsInProject);
+  }
   const fromMemory = extractSpreadsheetPaths(request.memories.join("\n"))
     .filter(file => !looksLikeGeneratedReport(file));
-  const named = [...new Set([...fromQuery, ...fromMemory])].filter(existsInProject);
+  const named = [...new Set(fromMemory)].filter(existsInProject);
 
   if (named.length > 0) {
     return named;

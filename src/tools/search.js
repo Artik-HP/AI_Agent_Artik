@@ -102,6 +102,7 @@ export async function searchWeb(query) {
 
   const response = await fetch("https://api.tavily.com/search", {
     method: "POST",
+    signal: AbortSignal.timeout(30000),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`
@@ -116,11 +117,13 @@ export async function searchWeb(query) {
   });
 
   /** @type {TavilyResponse} */
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
 
   if (!response.ok) {
     return data?.error?.message || `Ошибка Tavily: ${response.status}`;
   }
+
+  if (!data || !Array.isArray(data.results)) return "Tavily вернул некорректный ответ.";
 
   return [
     `Поиск: ${normalizedQuery}`,

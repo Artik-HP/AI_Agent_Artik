@@ -93,6 +93,7 @@ export async function transcribeAudio(audioBuffer, options) {
 
   const response = await fetch(OPENROUTER_TRANSCRIPTIONS_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(90000),
     headers: {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${apiKey}`
@@ -101,7 +102,7 @@ export async function transcribeAudio(audioBuffer, options) {
   });
 
   /** @type {TranscriptionResponse} */
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
 
   if (!response.ok) {
     throw new Error(
@@ -110,7 +111,7 @@ export async function transcribeAudio(audioBuffer, options) {
     );
   }
 
-  const text = String(data.text || "").trim();
+  const text = String(data?.text || "").trim();
 
   if (!text) {
     throw new Error("OpenRouter не вернул распознанный текст.");

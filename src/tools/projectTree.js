@@ -47,6 +47,10 @@ export default {
       return `Папка не найдена: ${input}`;
     }
 
+    if (!fs.statSync(target).isDirectory()) {
+      return "Это файл, а не папка.";
+    }
+
     return `Структура проекта:\n\n${buildTree(target)}`;
   }
 };

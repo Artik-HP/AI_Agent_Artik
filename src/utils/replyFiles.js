@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { dataRoot } from "./dataDir.js";
 
 /**
  * Картинку рисует OpenRouter и отдаёт её как base64 — drawImage.js decode-ит
@@ -16,7 +17,7 @@ export function getImageReply(answer) {
     return null;
   }
 
-  const filePath = path.resolve(String(match[1]).trim());
+  const filePath = path.resolve(dataRoot(), String(match[1]).trim());
 
   if (!fs.existsSync(filePath)) {
     return null;
@@ -43,7 +44,7 @@ export function getDocumentReply(answer) {
     return null;
   }
 
-  const filePath = path.resolve(String(match[1]).trim());
+  const filePath = path.resolve(dataRoot(), String(match[1]).trim());
 
   if (!fs.existsSync(filePath)) {
     return null;

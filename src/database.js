@@ -121,6 +121,9 @@ function getDatabasePool() {
                 10000
             )
         });
+        db.on("error", error => {
+            logError("Соединение PostgreSQL в пуле потеряно; следующий запрос создаст новое:", error);
+        });
     }
 
     return db;

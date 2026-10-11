@@ -20,14 +20,16 @@ export async function searchYouTube(query) {
   url.searchParams.set("maxResults", "5");
   url.searchParams.set("key", apiKey);
 
-  const response = await fetch(url);
-  const data = await response.json();
+  const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
+  const data = await response.json().catch(() => null);
 
   if (!response.ok) {
     return data?.error?.message || `Ошибка YouTube API: ${response.status}`;
   }
 
-  const videos = (data.items || []).map((item, index) => {
+  if (!data || !Array.isArray(data.items)) return "YouTube вернул некорректный ответ.";
+
+  const videos = data.items.filter(item => item.id?.videoId).map((item, index) => {
     const title = item.snippet?.title || "Без названия";
     const channel = item.snippet?.channelTitle || "Неизвестный канал";
     const videoId = item.id?.videoId;

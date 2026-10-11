@@ -38,7 +38,7 @@ export async function getNews(topic) {
     const url =
       `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=ru&gl=UA&ceid=UA:ru`;
 
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
 
     if (!response.ok) {
       return `Ошибка RSS: ${response.status}`;

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 
 import { Markup, Telegraf } from "telegraf";
 import Agent from "./agent.js";
@@ -77,7 +78,7 @@ function isStartCommand(ctx) {
 }
 
 const GUIDE_FILE_PATH = process.env.GUIDE_FILE_PATH || (
-  process.platform === "win32"
+  process.platform === "win32" && fs.existsSync("D:/telegram excel/Справка — команды Telegram Excel.txt")
     ? "D:/telegram excel/Справка — команды Telegram Excel.txt"
     : path.resolve("docs", "telegram-excel-guide.txt")
 );
@@ -445,7 +446,7 @@ async function replyInParts(ctx, answer) {
  * @returns {string}
  */
 function normalizeTelegramText(text) {
-  return BUTTON_COMMANDS.get(text) || text;
+  return BUTTON_COMMANDS.get(text) || text.replace(/^(\/[\p{L}\p{N}_-]+)@[A-Za-z0-9_]+(?=\s|$)/u, "$1");
 }
 
 /**
@@ -542,7 +543,7 @@ async function replyAgentAnswer(ctx, answer) {
  */
 async function downloadTelegramFile(fileId, ctx) {
   const fileLink = await ctx.telegram.getFileLink(fileId);
-  const response = await fetch(fileLink);
+  const response = await fetch(fileLink, { signal: AbortSignal.timeout(30000) });
 
   if (!response.ok) {
     throw new Error(
@@ -559,7 +560,10 @@ async function downloadTelegramFile(fileId, ctx) {
  */
 async function handleTextMessage(ctx) {
   const chatId = ctx.chat?.id;
-  const userText = normalizeTelegramText((ctx.message && 'text' in ctx.message ? ctx.message.text : undefined) ?? "");
+  const rawText = (ctx.message && 'text' in ctx.message ? ctx.message.text : undefined) ?? "";
+  const addressedBot = rawText.match(/^\/[\p{L}\p{N}_-]+@([A-Za-z0-9_]+)(?=\s|$)/u)?.[1];
+  if (addressedBot && addressedBot.toLowerCase() !== String(ctx.me).toLowerCase()) return;
+  const userText = normalizeTelegramText(rawText);
 
   try {
     const replyToPhoto = ctx.message && "reply_to_message" in ctx.message
@@ -690,7 +694,7 @@ async function handleSpeechMessage(ctx) {
     const agent = getAgent(chatId);
     const answer = await agent.process(text);
 
-    await ctx.reply(`Распознал: ${text}`);
+    await replyInParts(ctx, `Распознал: ${text}`);
     await replyAgentAnswer(ctx, answer);
   } catch (error) {
     await handleTelegramError(ctx, error);
@@ -727,7 +731,7 @@ async function handleDocumentMessage(ctx) {
       "telegram",
       String(chatId || "default")
     );
-    const fileName = `${Date.now()}-${sanitizeFileName(originalFileName)}`;
+    const fileName = `${Date.now()}-${crypto.randomUUID()}-${sanitizeFileName(originalFileName)}`;
     const filePath = path.join(uploadDir, fileName);
 
     fs.mkdirSync(uploadDir, {
@@ -1012,8 +1016,7 @@ const WELCOME_MESSAGE = [
   "/commands — полный список команд"
 ].join("\n");
 
-export async function startTelegramBot() {
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
 
   if (!token) {
     throw new Error(
@@ -1054,9 +1057,6 @@ export async function startTelegramBot() {
       ).catch(() => {});
     });
   }
-
-  process.once("SIGINT", () => bot.stop("SIGINT"));
-  process.once("SIGTERM", () => bot.stop("SIGTERM"));
 
   bot.start(async ctx => {
     const chatId = ctx.chat?.id;
@@ -1111,6 +1111,13 @@ export async function startTelegramBot() {
     logError(`Необработанная ошибка Telegraf (${ctx.updateType}):`, error);
   });
 
+  return bot;
+}
+
+export async function startTelegramBot() {
+  const bot = createTelegramBot();
+  process.once("SIGINT", () => bot.stop("SIGINT"));
+  process.once("SIGTERM", () => bot.stop("SIGTERM"));
   await registerBotCommands(bot);
 
   // bot.launch() в Telegraf 4 резолвится только когда бота остановили, поэтому
@@ -1129,7 +1136,7 @@ export async function startTelegramBot() {
       logError("Telegram polling упал:", error);
     }
 
-    process.exitCode = 1;
+    process.exit(1);
   });
 
   logInfo(`Telegram bot started. Код: ${describeRunningCode()}`);

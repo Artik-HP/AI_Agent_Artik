@@ -67,7 +67,7 @@ const MATH_EXPRESSION_PATTERN = /^[\d+\-*/%().\s]+$/;
 export function calculate(expression) {
   // calculate — функция калькулятора
 
-  const normalized = String(expression || "").trim();
+  const normalized = String(expression ?? "").trim();
   // String(...) — превращаем выражение в строку
   // expression || "" — если выражения нет, берём пустую строку
   // trim() — убираем пробелы по краям

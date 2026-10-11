@@ -8,6 +8,7 @@
   const quickActions = document.getElementById("quickActions");
   const agentModeLabel = document.getElementById("agentModeLabel");
   const modeButtons = [...document.querySelectorAll(".mode-btn")];
+  let busy = false;
 
   const MODE_TITLES = {
     default: "Режим: обычный",
@@ -91,10 +92,11 @@
    * @param {string} message
    */
   async function sendMessage(message) {
-    if (!message.trim()) {
+    if (busy || !message.trim()) {
       return;
     }
 
+    busy = true;
     addBubble("user", message);
     messageInput.value = "";
     autoResize();
@@ -127,6 +129,7 @@
       hideTyping();
       addBubble("bot", "Не достучался до сервера. Проверь соединение и попробуй ещё раз.");
     } finally {
+      busy = false;
       sendButton.disabled = false;
       messageInput.focus();
     }
@@ -171,10 +174,13 @@
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
 
-    if (!file) {
+    if (busy || !file) {
+      fileInput.value = "";
       return;
     }
 
+    busy = true;
+    sendButton.disabled = true;
     addBubble("user", `📎 ${file.name}`);
     showTyping();
 
@@ -193,6 +199,8 @@
       hideTyping();
       addBubble("bot", "Не удалось прочитать файл в браузере.");
     } finally {
+      busy = false;
+      sendButton.disabled = false;
       fileInput.value = "";
     }
   });

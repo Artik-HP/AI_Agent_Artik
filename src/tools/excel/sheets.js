@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import ExcelJS from "exceljs";
+import xlsx from "xlsx";
 
 import {
   createTimestamp,
@@ -11,6 +12,8 @@ import {
 } from "./shared.js";
 import {
   readSheetMatrices,
+  readSpreadsheetFile,
+  stripSpreadsheetPaths,
   resolveProjectPath,
   toProjectPath
 } from "./reader.js";
@@ -93,7 +96,7 @@ const LIST_INTENT =
  * @returns {string}
  */
 function stripFilePaths(text) {
-  return String(text || "").replace(/\S+\.(?:xlsx|xlsm|xls|csv)\b/giu, " ");
+  return stripSpreadsheetPaths(text).replace(/\S+\.xlsm\b/giu, " ");
 }
 
 /**
@@ -480,10 +483,8 @@ export async function manageSheets(input) {
   // сразу — почти наверняка не то, что человек имел в виду.
   const file = files[0];
 
-  // В пул файлов попадают CSV и старые .xls — у первых листов нет вообще,
-  // вторые ExcelJS не читает. И там, и там вместо понятного объяснения
-  // прилетала невнятная ошибка парсера.
-  if (!/\.(?:xlsx|xlsm)$/i.test(file)) {
+  // CSV и старые .xls преобразуются в новую книгу .xlsx; источник сохраняется.
+  if (!/\.(?:xlsx|xlsm|xls|csv)$/i.test(file)) {
     return {
       ...empty,
       status: "needs_file",
@@ -508,7 +509,12 @@ export async function manageSheets(input) {
   const workbook = new ExcelJS.Workbook();
 
   try {
-    await workbook.xlsx.readFile(fullPath);
+    if (/\.(?:csv|xls)$/i.test(fullPath)) {
+      const source = readSpreadsheetFile(fullPath);
+      await workbook.xlsx.load(xlsx.write(source, { type: "buffer", bookType: "xlsx" }));
+    } else {
+      await workbook.xlsx.readFile(fullPath);
+    }
   } catch (error) {
     return {
       ...empty,

@@ -427,6 +427,9 @@ function findReportFile(query, memories, chatId = null) {
   // Явно названный в запросе файл — приоритетнее. Дальше идут пути из памяти,
   // но в обратном порядке: последний загруженный в Telegram отчёт — первым.
   const queryFiles = extractSpreadsheetPaths(query);
+  if (queryFiles.length > 0) {
+    return queryFiles.find(existsInProject) || null;
+  }
   const memoryFiles = extractSpreadsheetPaths(memories.join("\n")).reverse();
   const files = unique([...queryFiles, ...memoryFiles]).filter(existsInProject);
 

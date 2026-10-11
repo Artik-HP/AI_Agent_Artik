@@ -186,9 +186,10 @@ function removeExcelCommand(query) {
  * @returns {string[]}
  */
 function collectFilesForReadOnlyMode(query, memories, chatId = null) {
+  const explicit = extractSpreadsheetPaths(query);
+  if (explicit.length > 0) return explicit.filter(existsInProject);
   const files = [
     ...new Set([
-      ...extractSpreadsheetPaths(query),
       ...extractSpreadsheetPaths(memories.join("\n"))
     ])
   ].filter(existsInProject);

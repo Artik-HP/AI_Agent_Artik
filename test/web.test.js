@@ -1,0 +1,68 @@
+import "./setup.js";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import xlsx from "xlsx";
+
+process.env.DATA_DIR = path.resolve("storage");
+process.env.WEB_APP_PASSWORD = "test-password";
+process.env.WEB_APP_USERNAME = "test-user";
+const { createWebApp } = await import("../src/web.js");
+const { discoverChatFiles } = await import("../src/tools/excel/shared.js");
+
+test("HTTP upload chat reports images and session isolation work on a separate DATA_DIR", async t => {
+  const server = createWebApp().listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const auth = `Basic ${Buffer.from("test-user:test-password").toString("base64")}`;
+  const request = (url, body, cookie = "") => fetch(base + url, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Authorization: auth, "Content-Type": "application/json", Cookie: cookie },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  assert.equal((await fetch(base + "/health")).status, 200);
+  assert.equal((await fetch(base + "/")).status, 401);
+  assert.equal((await request("/")).status, 200);
+  assert.ok((await (await request("/api/quick-actions")).json()).actions.length > 10);
+  const upload = await request("/api/upload", {
+    filename: "товары.csv", contentBase64: Buffer.from("Артикул,Название,Остаток,Цена\nA1,pjur test,5,12\nA2,other,0,4\n").toString("base64")
+  });
+  assert.equal(upload.status, 200);
+  const cookie = upload.headers.get("set-cookie").split(";")[0];
+  const owner = `web:${cookie.split("=")[1]}`;
+  const uploaded = discoverChatFiles(owner);
+  assert.equal(uploaded.length, 1);
+  assert.ok(fs.existsSync(path.join(process.env.DATA_DIR, uploaded[0])));
+  assert.deepEqual(discoverChatFiles("web:stranger"), []);
+  assert.deepEqual(discoverChatFiles("telegram-stranger"), []);
+  const analytics = await (await request("/api/chat", { message: "/excel аналитика" }, cookie)).json();
+  assert.match(analytics.reply, /Строк: 2/);
+  const filtered = await (await request("/api/chat", { message: "оставь только pjur" }, cookie)).json();
+  assert.ok(filtered.file, JSON.stringify(filtered));
+  const download = await request(filtered.file.url);
+  assert.equal(download.status, 200);
+  const workbook = xlsx.read(Buffer.from(await download.arrayBuffer()), { type: "buffer" });
+  assert.ok(workbook.SheetNames.length);
+  const second = await (await request("/api/chat", { message: "оставь только pjur" }, cookie)).json();
+  assert.notEqual(second.file.url, filtered.file.url);
+  assert.equal((await request("/api/upload", { filename: "bad.csv", contentBase64: "%%%bad%%%" })).status, 400);
+  assert.equal((await request("/api/upload", { filename: "bad.exe", contentBase64: "YWJj" })).status, 400);
+  assert.equal((await request("/api/chat", { message: "" })).status, 400);
+  const malformed = await fetch(base + "/api/chat", { method: "POST", headers: { Authorization: auth, "Content-Type": "application/json" }, body: "{" });
+  assert.equal(malformed.status, 400);
+  assert.match((await malformed.json()).error, /JSON/);
+  const injected = await request("/api/chat", { message: "/whoami" }, "artik_sid=evil");
+  assert.ok(injected.headers.get("set-cookie"));
+  process.env.OPENROUTER_API_KEY = "test";
+  const realFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, options) => String(url).startsWith("https://openrouter.ai/")
+    ? { ok: true, json: async () => ({ choices: [{ message: { images: [{ image_url: { url: "data:image/png;base64,aW1hZ2U=" } }] } }] }) }
+    : realFetch(url, options));
+  const image = await (await request("/api/chat", { message: "/draw кот" }, cookie)).json();
+  assert.ok(image.image);
+  assert.equal(await (await request(image.image.url)).text(), "image");
+  const stranger = await (await request("/api/chat", { message: "/editimage снег" })).json();
+  assert.match(stranger.reply, /Сначала нарисуй/);
+});

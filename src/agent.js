@@ -21,7 +21,7 @@ import { shouldEditExcel } from "./tools/excel/excelTool.js";
 import { shouldTransferOpeningStock } from "./tools/excel/openingStockTransfer.js";
 import { drawImage, editImage, formatImageResult } from "./tools/drawImage.js";
 const MODELS = {
-  default: process.env.MODEL_DEFAULT,
+  default: process.env.MODEL_DEFAULT || process.env.OPENROUTER_MODEL,
   coder: process.env.MODEL_CODER,
   architect: process.env.MODEL_ARCHITECT,
   router: process.env.MODEL_ROUTER
@@ -408,7 +408,7 @@ function extractEditImagePrompt(text, lower) {
 
   const verbMatch = findEarliestStandaloneWord(lower, EDIT_VERBS_WITH_OBJECT);
 
-  if (!verbMatch) {
+  if (!verbMatch || !/^(?:(?:пожалуйста|слушай|можешь|можете|ты|вы|мне)[,\s]*)*$/iu.test(lower.slice(0, verbMatch.start))) {
     return null;
   }
 
@@ -504,7 +504,7 @@ const HELP_SECTIONS = [
       "calc [выражение] — калькулятор",
       "время — текущее время",
       "/uuid — сгенерировать UUID",
-      "/random — случайное число от 0 до 1",
+      "/random — случайное целое число от 1 до 100",
       "/base64 [текст] — закодировать в Base64",
       "/write путь | текст — записать файл проекта"
     ]
@@ -565,12 +565,43 @@ constructor(chatId = "default") {
    * @returns {Promise<string>}
    */
   async process(message) {
+    const answer = (this.pendingProcess || Promise.resolve())
+      .then(() => this.processMessage(message));
+    this.pendingProcess = answer.catch(() => {});
+    return answer;
+  }
+
+  async processMessage(message) {
     const text = String(message || "").trim();
     const lower = text.toLowerCase();
     
     if (!text) {
       return "Напиши команду или вопрос.";
     }
+
+    if (lower !== "/remember") this.lastUserMessage = text;
+
+    // Явная команда имеет приоритет над словами внутри её аргументов.
+    if (/^\/(?:coder|architect)(?:\s|$)/i.test(text)) {
+      return this.askAi(text);
+    }
+    if (lower === "/write" || lower.startsWith("/write ")) {
+      const [filePath, ...parts] = text.slice(6).trim().split("|");
+      if (!filePath?.trim() || parts.length === 0) {
+        return "Формат: /write путь/файл.js | содержимое файла";
+      }
+      return String(await tools.fileWriter.run({ filePath: filePath.trim(), content: parts.join("|").trim() }));
+    }
+    if (lower === "/base64" || lower.startsWith("/base64 ")) {
+      return tools.base64.run(text.slice(7).trim());
+    }
+    if (/^\/(?:youtube|yt)(?:\s|$)/i.test(text)) {
+      return searchYouTube(text.replace(/^\/(?:youtube|yt)\s*/i, ""));
+    }
+    if (lower === "/search" || lower.startsWith("/search ")) {
+      return this.search(text.slice(7).trim());
+    }
+    if (lower === "/news") return getNews("");
 
     if (
       lower === "/help" ||
@@ -587,7 +618,7 @@ constructor(chatId = "default") {
     if (lower === "/model") {
   return (
     MODELS[this.currentAgent] ||
-    MODELS.default
+    MODELS.default || "Модель не настроена: задай MODEL_DEFAULT или OPENROUTER_MODEL."
   );
 }
 
@@ -632,8 +663,9 @@ if (lower === "/memory") {
   return memories.join("\n");
 }
 
-if (lower.startsWith("/memory search ")) {
-  const query = text.replace("/memory search", "").trim().toLowerCase();
+if (lower === "/memory search" || lower.startsWith("/memory search ")) {
+  const query = text.slice(14).trim().toLowerCase();
+  if (!query) return "Напиши текст для поиска в памяти.";
 
   const memories = await memory.getAll(this.chatId);
 
@@ -668,11 +700,11 @@ if (lower.startsWith("/memory search ")) {
       return this.rememberLastMessage();
     }
 
-    if (lower.startsWith("/forget ")) {
+    if (lower === "/forget" || lower.startsWith("/forget ")) {
       return this.forget(text);
     }
 
-    if (lower.startsWith("запомни ")) {
+    if (lower === "запомни" || lower.startsWith("запомни ")) {
       return this.remember(text.slice(8).trim());
     }
 
@@ -689,12 +721,12 @@ if (lower.startsWith("/memory search ")) {
       return this.recall();
     }
 
-    if (lower.startsWith("calc")) {
+    if (/^\/?calc(?:\s|$)/i.test(text)) {
   return await this.calculate(
-    text.slice(4).trim()
+    text.replace(/^\/?calc\s*/i, "")
   );
 }
-    if (lower.includes("врем")) {
+    if (/^(?:\/time|время|который час|сколько времени)[.!?]*$/i.test(lower)) {
       return await tools.time.run();    }
 
 if (lower === "/uuid") {
@@ -780,7 +812,7 @@ if (shouldUseProjectManager(lower)) {
 }
 
 if (lower.startsWith("/agent ")) {
-  const mode = text.replace("/agent", "").trim().toLowerCase();
+  const mode = text.slice(7).trim().toLowerCase();
 
   if (!AGENTS[mode]) {
     return [
@@ -797,45 +829,7 @@ if (lower.startsWith("/agent ")) {
   return `Режим агента переключён: ${mode}`;
 }
 
-     if (lower.startsWith("/base64 ")) {
-       const textToEncode =
-    text.slice(8).trim();
-
-  return await tools.base64.run(
-    textToEncode );
-    }
-
-        if (lower.startsWith("/youtube ")) {
-      return await searchYouTube(text.slice(9).trim());
-   }
-   if (lower.startsWith("/yt ")) {
-     return await searchYouTube(text.slice(4).trim());
-   }
-
-if (
-  lower.includes("youtube") ||
-  lower.includes("ютуб") ||
-  lower.includes("видео")
-) {
-  return await tools.youtube.run(text);
-}
-
-
-if (lower === "/search" || lower.startsWith("/search ")) {
-  return await this.search(
-    text.slice(8).trim()
-  );
-}
-
-if (
-  lower.includes("найди") ||
-  lower.includes("поиск") ||
-  lower.includes("что такое")
-) {
-  return await tools.search.run(text);
-}
-
-if (lower.startsWith("weather ")) {
+if (lower === "weather" || lower.startsWith("weather ")) {
   return await this.weather(text.slice(8).trim());
 }
 
@@ -903,29 +897,27 @@ if (
   );
 }
 
-if (lower.startsWith("/write ")) {
-  const payload = text.slice(7).trim();
+if (
+  lower.includes("youtube") ||
+  lower.includes("ютуб") ||
+  lower.includes("видео")
+) {
+  return await tools.youtube.run(text);
+}
 
-  const [filePath, ...contentParts] = payload.split("|");
-  const content = contentParts.join("|").trim();
-
-  if (!filePath || !content) {
-    return "Формат: /write путь/файл.js | содержимое файла";
-  }
-
-  const toolResult = await tools.fileWriter.run({
-    filePath: filePath.trim(),
-    content
-  });
-
-  return String(toolResult);
+if (
+  lower.includes("найди") ||
+  lower.includes("поиск") ||
+  lower.includes("что такое")
+) {
+  return await tools.search.run(text);
 }
 
 const route = await chooseTool(text);
 
     if (route?.tool === "draw") {
       if (isDrawingDiscussion(lower)) {
-        return await this.askAi(text, lower);
+        return await this.askAi(text);
       }
       return await this.drawNewImage(route.input || text);
     }
@@ -963,7 +955,7 @@ return await analyzeResults(
   String(toolResult)
 );    }
 
-    return await this.askAi(text, lower);
+    return await this.askAi(text);
   }
   /**
    * @param {string} city
@@ -1023,7 +1015,7 @@ ${toolResult}`
     return await askModel(messages, model);
   }
 
-  async askAi(text, lower) {
+  async askAi(text) {
     
     const memories = await memory.getAll(this.chatId)
 
@@ -1033,26 +1025,23 @@ let selectedModel =
   MODELS[this.currentAgent] ||
   MODELS.default;
 
-    if (lower.startsWith("/coder")) {
+    if (/^\/coder(?:\s|$)/i.test(text)) {
       agentRole = AGENTS.coder;
-      cleanText = text.replace("/coder", "").trim();
+      cleanText = text.slice(6).trim();
       selectedModel =
         MODELS.coder ||
         selectedModel;
     }
 
-    if (lower.startsWith("/architect")) {
+    if (/^\/architect(?:\s|$)/i.test(text)) {
       agentRole = AGENTS.architect;
-      cleanText = text.replace("/architect", "").trim();
+      cleanText = text.slice(10).trim();
       selectedModel =
         MODELS.architect ||
         selectedModel;
     }
 
-    this.conversationHistory.push({
-      role: "user",
-      content: cleanText
-    });
+    if (!cleanText) return "Напиши вопрос после команды.";
     // сохраняем сообщение пользователя
 
     const messages = /** @type {Message[]} */ ([
@@ -1064,7 +1053,8 @@ let selectedModel =
 ${memories.join("\n")}`
       },
 
-      ...this.conversationHistory
+      ...this.conversationHistory,
+      { role: "user", content: cleanText }
     ]);
     // добавляем всю историю
     
@@ -1074,6 +1064,9 @@ ${memories.join("\n")}`
     );
 
     this.conversationHistory.push({
+      role: "user",
+      content: cleanText
+    }, {
       role: "assistant",
       content: answer
     });
@@ -1237,7 +1230,7 @@ async search(query) {
    * @returns {string}
    */
   async forget(text) {
-    const value = text.replace("/forget", "").trim();
+    const value = text.slice(7).trim();
 
     if (!value) {
       return "Укажи номер или текст. Например: /forget 2";
@@ -1269,7 +1262,7 @@ async search(query) {
   async rememberLastMessage() {
   // rememberLastMessage — сохранить последнее сообщение пользователя из истории
 
-  const lastUserMessage = [...this.conversationHistory]
+  const lastUserMessage = this.lastUserMessage ? { content: this.lastUserMessage } : [...this.conversationHistory]
     // создаём копию истории
 
     .reverse()

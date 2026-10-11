@@ -2,8 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 
 import xlsx from "xlsx";
+import * as cptable from "xlsx/dist/cpexcel.full.mjs";
 
 import { dataRoot } from "../../utils/dataDir.js";
+
+// В актуальном ESM-выпуске SheetJS файловая система и кодировки подключаются явно.
+xlsx.set_fs(fs);
+xlsx.set_cptable(cptable);
 
 // Раньше здесь был process.cwd() под именем PROJECT_ROOT — путали с
 // одноимённой константой в codeAnalyzer.js/version.js, которая про КОД, а не
@@ -117,6 +122,14 @@ export function toProjectPath(fullPath) {
     .join("/");
 }
 
+/** Читает CSV как UTF-8, включая файлы с BOM; бинарные книги — через SheetJS. */
+export function readSpreadsheetFile(filePath, options = {}) {
+  const fullPath = resolveProjectPath(filePath);
+  return /\.csv$/i.test(fullPath)
+    ? xlsx.read(fs.readFileSync(fullPath, "utf8").replace(/^\uFEFF/, ""), { ...options, type: "string" })
+    : xlsx.readFile(fullPath, options);
+}
+
 /**
  * Существует ли файл внутри проекта. Кандидаты из запроса/памяти бывают
  * устаревшими или испорченными (спецсимвол в имени → ложный путь), поэтому
@@ -204,7 +217,7 @@ export function loadWorkbook(filePath, options = {}) {
     throw new Error(`Неподдерживаемый формат таблицы: ${toProjectPath(fullPath)}`);
   }
 
-  const workbook = xlsx.readFile(fullPath, {
+  const workbook = readSpreadsheetFile(fullPath, {
     cellDates: true
   });
 
@@ -420,7 +433,7 @@ export function stripSpreadsheetPaths(text) {
  * @returns {SheetMatrix[]}
  */
 export function readSheetMatrices(filePath, options = {}) {
-  const workbook = xlsx.readFile(resolveProjectPath(filePath), {
+  const workbook = readSpreadsheetFile(filePath, {
     cellDates: true
   });
 

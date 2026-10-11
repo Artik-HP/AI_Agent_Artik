@@ -2,17 +2,22 @@ import fs from "node:fs";
 import path from "node:path";
 
 import ExcelJS from "exceljs";
+import xlsx from "xlsx";
+import { randomUUID } from "node:crypto";
 
 import {
-  discoverSpreadsheetFiles,
   existsInProject,
   extractSpreadsheetPaths,
   loadWorkbooks,
   normalizeHeader,
+  readSheetMatrices,
+  readSpreadsheetFile,
   resolveProjectPath
 } from "./reader.js";
 import { askModel } from "../../model.js";
 import { dataPath } from "../../utils/dataDir.js";
+import { normalizeInput, resolveFiles } from "./shared.js";
+import { COLUMN_ALIASES } from "./search.js";
 
 const BACKUP_DIR = "backups";
 
@@ -49,8 +54,20 @@ const EDIT_SYSTEM_PROMPT = `
 function describeWorkbooksForModel(workbooks) {
   return workbooks
     .map(workbook => {
-      const sheets = workbook.sheets
-        .map(sheet => `  - Лист "${sheet.name}", колонки: ${sheet.headers.map(normalizeHeader).join(", ")}`)
+      const sheets = readSheetMatrices(workbook.filePath)
+        .map(sheet => {
+          const aliases = Object.values(COLUMN_ALIASES).flat().map(normalizeHeader);
+          const candidates = sheet.rows.slice(0, 30).map(row => ({
+            headers: row.map(normalizeHeader),
+            score: row.filter(cell => aliases.some(alias => {
+              const value = normalizeHeader(cell);
+              return value === alias || (alias.length > 3 && value.includes(alias));
+            })).length
+          }));
+          candidates.sort((a, b) => b.score - a.score);
+          const headers = candidates[0]?.headers || [];
+          return `  - Лист "${sheet.name}", колонки: ${headers.join(", ")}`;
+        })
         .join("\n");
 
       return `Файл: ${workbook.relativePath}\n${sheets}`;
@@ -63,14 +80,10 @@ function describeWorkbooksForModel(workbooks) {
  * @returns {Promise<{ edits: object[] }>}
  */
 export async function buildEditPlan(request) {
-  const files = [
-    ...new Set([
-      ...extractSpreadsheetPaths(request.query),
-      ...extractSpreadsheetPaths(request.memories.join("\n"))
-    ])
-  ].filter(existsInProject);
-
-  const targetFiles = files.length > 0 ? files : discoverSpreadsheetFiles();
+  const explicit = extractSpreadsheetPaths(request.query);
+  const targetFiles = explicit.length > 0
+    ? explicit.filter(existsInProject)
+    : resolveFiles(normalizeInput(request));
 
   if (targetFiles.length === 0) {
     return { edits: [] };
@@ -94,24 +107,32 @@ export async function buildEditPlan(request) {
     plan = { edits: [] };
   }
 
-  return { edits: Array.isArray(plan.edits) ? plan.edits : [] };
+  return { edits: Array.isArray(plan?.edits) ? plan.edits.filter(edit => {
+    if (!edit || typeof edit !== "object" || typeof edit.file !== "string") return false;
+    try {
+      return targetFiles.some(file => resolveProjectPath(file) === resolveProjectPath(edit.file));
+    } catch {
+      return false;
+    }
+  }) : [] };
 }
 
 /**
  * @param {ExcelJS.Worksheet} worksheet
- * @returns {Map<string, number>}
+ * @param {EditPlanItem} edit
+ * @returns {{ columns: Map<string, number>, rowNumber: number }}
  */
-function mapHeadersToColumns(worksheet) {
-  const headerRow = worksheet.getRow(1);
-  const map = new Map();
-
-  headerRow.eachCell((cell, colNumber) => {
-    if (cell.value) {
-      map.set(normalizeHeader(String(cell.value)), colNumber);
+function mapHeadersToColumns(worksheet, edit) {
+  for (let rowNumber = 1; rowNumber <= Math.min(worksheet.rowCount, 30); rowNumber++) {
+    const map = new Map();
+    worksheet.getRow(rowNumber).eachCell((cell, colNumber) => {
+      if (cell.text) map.set(normalizeHeader(cell.text), colNumber);
+    });
+    if (map.has(normalizeHeader(edit.matchColumn)) && map.has(normalizeHeader(edit.setColumn))) {
+      return { columns: map, rowNumber };
     }
-  });
-
-  return map;
+  }
+  return { columns: new Map(), rowNumber: 0 };
 }
 
 /**
@@ -207,7 +228,7 @@ function backupFile(filePath) {
   fs.mkdirSync(backupDir, { recursive: true });
 
   const timestamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "");
-  const backupPath = path.join(backupDir, `${path.basename(filePath)}.${timestamp}.bak`);
+  const backupPath = path.join(backupDir, `${path.basename(filePath)}.${timestamp}.${randomUUID()}.bak`);
 
   fs.copyFileSync(filePath, backupPath);
   pruneOldBackups(backupDir);
@@ -254,7 +275,8 @@ export async function applyEditPlan(edits) {
   const editsByFile = new Map();
 
   for (const edit of edits) {
-    if (!edit.file || !edit.matchColumn || !edit.setColumn) {
+    if (!edit || !edit.file || !edit.matchColumn || !edit.setColumn ||
+        edit.matchValue == null || edit.setValue == null) {
       skipped.push({ edit, reason: "неполные данные в плане" });
       continue;
     }
@@ -284,7 +306,13 @@ export async function applyEditPlan(edits) {
 
     await withFileLock(fullPath, async () => {
       const workbook = new ExcelJS.Workbook();
-      await workbook.xlsx.readFile(fullPath);
+      const extension = path.extname(fullPath).toLowerCase();
+      if (extension === ".csv" || extension === ".xls") {
+        const source = readSpreadsheetFile(fullPath);
+        await workbook.xlsx.load(xlsx.write(source, { type: "buffer", bookType: "xlsx" }));
+      } else {
+        await workbook.xlsx.readFile(fullPath);
+      }
 
       const backupPath = backupFile(fullPath);
       let changed = false;
@@ -299,7 +327,7 @@ export async function applyEditPlan(edits) {
           continue;
         }
 
-        const headerMap = mapHeadersToColumns(worksheet);
+        const { columns: headerMap, rowNumber: headerRowNumber } = mapHeadersToColumns(worksheet, edit);
         const matchCol = headerMap.get(normalizeHeader(edit.matchColumn));
         const setCol = headerMap.get(normalizeHeader(edit.setColumn));
 
@@ -311,9 +339,9 @@ export async function applyEditPlan(edits) {
         let rowsChanged = 0;
 
         worksheet.eachRow((row, rowNumber) => {
-          if (rowNumber === 1) return;
+          if (rowNumber <= headerRowNumber) return;
 
-          const cellValue = String(row.getCell(matchCol).value ?? "").trim();
+          const cellValue = row.getCell(matchCol).text.trim();
 
           if (cellValue === String(edit.matchValue).trim()) {
             row.getCell(setCol).value = edit.setValue;
@@ -330,7 +358,12 @@ export async function applyEditPlan(edits) {
       }
 
       if (changed) {
-        await workbook.xlsx.writeFile(fullPath);
+        if (extension === ".csv" || extension === ".xls") {
+          const updated = xlsx.read(await workbook.xlsx.writeBuffer(), { type: "buffer" });
+          xlsx.writeFile(updated, fullPath, { bookType: extension === ".csv" ? "csv" : "biff8" });
+        } else {
+          await workbook.xlsx.writeFile(fullPath);
+        }
       }
     });
   }

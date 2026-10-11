@@ -19,7 +19,7 @@ export async function getWeather(city) {
   // format=3 — короткий формат ответа
 
   try {
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(30000) });
     // fetch — делает HTTP-запрос
     // await — ждём ответ
 
