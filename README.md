@@ -810,3 +810,10 @@ calc (10 + 5) * 2
 проект Telegram Shop Bot стек: Node.js, Telegraf
 /projects
 ```
+
+## StoreFlow Business Manager
+
+Независимое Windows-приложение для локального складского и торгового учёта находится
+в [apps/storeflow-desktop](apps/storeflow-desktop/README.md). Оно имеет собственные
+зависимости, SQLite-базу, тесты и сборки EXE; существующий агент и Excel-команды
+продолжают работать по инструкциям выше.

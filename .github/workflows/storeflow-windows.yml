@@ -1,0 +1,35 @@
+name: StoreFlow Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ['apps/storeflow-desktop/**', '.github/workflows/storeflow-windows.yml']
+  pull_request:
+    paths: ['apps/storeflow-desktop/**', '.github/workflows/storeflow-windows.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/storeflow-desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/storeflow-desktop/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:ui
+      - run: npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StoreFlow-Windows-x64
+          path: |
+            apps/storeflow-desktop/release/*Setup*.exe
+            apps/storeflow-desktop/release/*Portable*.exe
+          if-no-files-found: error
