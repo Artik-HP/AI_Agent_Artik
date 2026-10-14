@@ -26,6 +26,9 @@ test("HTTP upload chat reports images and session isolation work on a separate D
   assert.equal((await fetch(base + "/")).status, 401);
   assert.equal((await request("/")).status, 200);
   assert.ok((await (await request("/api/quick-actions")).json()).actions.length > 10);
+  const actions = (await (await request("/api/quick-actions")).json()).actions.filter(action => action.id.startsWith("table_"));
+  assert.equal(actions.length, 23);
+  assert.ok(actions.every(action => action.description && action.demo && action.example && action.hint));
   const upload = await request("/api/upload", {
     filename: "товары.csv", contentBase64: Buffer.from("Артикул,Название,Остаток,Цена\nA1,pjur test,5,12\nA2,other,0,4\n").toString("base64")
   });
@@ -39,6 +42,16 @@ test("HTTP upload chat reports images and session isolation work on a separate D
   assert.deepEqual(discoverChatFiles("telegram-stranger"), []);
   const analytics = await (await request("/api/chat", { message: "/excel аналитика" }, cookie)).json();
   assert.match(analytics.reply, /Строк: 2/);
+  const calculated = await (await request("/api/chat", { message: '/excel расчёт name="Стоимость" left="Остаток" op="*" right="Цена"' }, cookie)).json();
+  assert.ok(calculated.file, JSON.stringify(calculated));
+  assert.match(calculated.reply, /План:/);
+  const calculatedBook = xlsx.read(Buffer.from(await (await request(calculated.file.url)).arrayBuffer()), { type: "buffer" });
+  assert.equal(xlsx.utils.sheet_to_json(calculatedBook.Sheets[calculatedBook.SheetNames[0]])[0].Стоимость, 60);
+  const csv = await (await request("/api/chat", { message: '/excel экспорт format=csv delimiter=";"' }, cookie)).json();
+  assert.ok(csv.file.name.endsWith(".csv"), JSON.stringify(csv));
+  const csvDownload = await request(csv.file.url);
+  assert.equal(csvDownload.status, 200);
+  assert.match(await csvDownload.text(), /Артикул;Название;Остаток;Цена/);
   const filtered = await (await request("/api/chat", { message: "оставь только pjur" }, cookie)).json();
   assert.ok(filtered.file, JSON.stringify(filtered));
   const download = await request(filtered.file.url);

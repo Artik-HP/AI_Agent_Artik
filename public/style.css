@@ -221,6 +221,21 @@ body {
   scrollbar-width: thin;
 }
 
+.excel-catalog {
+  flex: none;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.excel-catalog summary { cursor: pointer; font-weight: 600; }
+.excel-catalog label { display: block; margin: 10px 0 4px; font-size: 14px; }
+.excel-catalog input { width: 100%; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); }
+.excel-functions { max-height: 32vh; overflow-y: auto; margin-top: 8px; }
+.excel-function { padding: 12px; margin-bottom: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
+.excel-function h2 { margin: 0; font-size: 16px; }
+.excel-function p { margin: 8px 0; font-size: 14px; }
+.excel-function code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; font-size: 12px; }
+
 .chip {
   flex: none;
   border: 1px solid var(--border);

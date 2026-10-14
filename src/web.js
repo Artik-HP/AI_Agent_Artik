@@ -98,7 +98,7 @@ function formatAnswer(answer) {
 
   if (document) {
     return {
-      reply: document.caption,
+      reply: text.replace(/^Excel-файл:[ \t]*.+\.(?:xlsx|csv)\s*$/m, "Excel/CSV-файл готов к скачиванию."),
       file: {
         name: document.fileName,
         url: `/files/${encodeURIComponent(document.fileName)}`
@@ -202,6 +202,9 @@ export function createWebApp() {
         label: action.label,
         phrase: action.phrase || null,
         hint: action.hint || null,
+        description: action.description || null,
+        demo: action.demo || null,
+        example: action.example || null,
         menu: action.menu || null
       })),
       criteria: CRITERIA_PRESETS

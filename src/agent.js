@@ -19,6 +19,7 @@ import { getDatabaseStatus } from "./database.js";
 import { hasSheetIntent } from "./tools/excel/sheets.js";
 import { shouldEditExcel } from "./tools/excel/excelTool.js";
 import { shouldTransferOpeningStock } from "./tools/excel/openingStockTransfer.js";
+import { hasTableOperation } from "./tools/excel/tableOperations.js";
 import { drawImage, editImage, formatImageResult } from "./tools/drawImage.js";
 const MODELS = {
   default: process.env.MODEL_DEFAULT || process.env.OPENROUTER_MODEL,
@@ -87,6 +88,7 @@ export function shouldUseExcelTool(lower) {
   return (
     lower === "/excel" ||
     lower.startsWith("/excel ") ||
+    hasTableOperation(lower) ||
     lower === "/purchase-order" ||
     lower.startsWith("/purchase-order ") ||
     shouldTransferOpeningStock(lower) ||

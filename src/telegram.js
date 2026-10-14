@@ -18,6 +18,7 @@ import { dataPath, dataRoot } from "./utils/dataDir.js";
 import { sanitizeFileName } from "./utils/fileNames.js";
 import { logError, logInfo } from "./utils/logger.js";
 import { describeRunningCode } from "./version.js";
+import { TABLE_ACTIONS } from "./tools/excel/operationCatalog.js";
 
 const agents = new Map();
 
@@ -167,6 +168,7 @@ const EXCEL_PREFIX = "xl:";
  * @type {{ id: string, label: string, phrase?: string, hint?: string[], menu?: string, notice?: string }[]}
  */
 export const EXCEL_ACTIONS = [
+  ...TABLE_ACTIONS,
   {
     id: "order",
     label: "📦 Заказ поставщику",
@@ -500,6 +502,13 @@ async function replyAgentAnswer(ctx, answer) {
             ...MAIN_KEYBOARD
           }
         );
+        if (answer.length > 1000 && /^План:/m.test(answer)) {
+          try {
+            await replyInParts(ctx, answer.replace(/^Excel-файл:[ \t]*.+\.(?:xlsx|csv)\s*$/m, "Excel/CSV-файл прикреплён."));
+          } catch (error) {
+            logError("Не отправился полный план операций:", error);
+          }
+        }
         return;
       } catch (error) {
         logError(`Не отправился документ (попытка ${attempt}):`, error);

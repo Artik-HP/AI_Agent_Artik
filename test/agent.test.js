@@ -1151,8 +1151,8 @@ test("каждая команда из справки действительно
     );
   }
 
-  // Справка должна умещаться в одно сообщение Telegram.
-  assert.ok(help.length < 3900, `справка выросла до ${help.length} символов`);
+  // Расширенная справка содержит каталог; Telegram отправляет её частями.
+  assert.ok(help.includes("НОВЫЕ ОПЕРАЦИИ EXCEL/CSV"));
 });
 
 test("agent explains why a T1 report produced no order", async () => {

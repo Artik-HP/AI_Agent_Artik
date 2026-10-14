@@ -38,7 +38,7 @@ export function getImageReply(answer) {
  * @returns {{filePath: string, fileName: string, caption: string}|null}
  */
 export function getDocumentReply(answer) {
-  const match = answer.match(/^Excel-файл:\s*(.+\.xlsx)\s*$/m);
+  const match = answer.match(/^Excel-файл:[ \t]*(.+\.(?:xlsx|csv))\s*$/m);
 
   if (!match) {
     return null;
@@ -54,7 +54,7 @@ export function getDocumentReply(answer) {
     filePath,
     fileName: path.basename(filePath),
     caption: answer
-      .replace(/^Excel-файл:\s*.+\.xlsx\s*$/m, "Excel-файл прикреплён.")
+      .replace(/^Excel-файл:[ \t]*.+\.(?:xlsx|csv)\s*$/m, "Excel/CSV-файл прикреплён.")
       .slice(0, 1000)
   };
 }

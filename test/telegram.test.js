@@ -47,6 +47,16 @@ test("Telegram handlers enforce registration and process commands documents audi
   assert.equal(fs.readdirSync("data/telegram/777").length, 1);
   await message({ text: "/excel аналитика" });
   assert.match(calls.at(-1).payload.text, /Строк: 1/);
+  const helpStart = calls.length;
+  await message({ text: "/excel" });
+  const helpParts = calls.slice(helpStart).filter(call => call.method === "sendMessage");
+  assert.ok(helpParts.length > 1);
+  assert.ok(helpParts.every(call => call.payload.text.length <= 3900));
+  assert.match(helpParts.map(call => call.payload.text).join(""), /Задача своими словами/);
+  await message({ text: '/excel экспорт format=csv delimiter=";"' });
+  const csvDocument = calls.findLast(call => call.method === "sendDocument");
+  assert.ok(csvDocument, "CSV result must be attached as a Telegram document");
+  assert.match(csvDocument.payload.document.filename, /\.csv$/);
   process.env.OPENROUTER_API_KEY = "test";
   await message({ voice: { file_id: "voice", file_unique_id: "voice", duration: 1, mime_type: "audio/ogg" } });
   assert.equal(calls.at(-1).payload.text, "7");

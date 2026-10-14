@@ -56,6 +56,8 @@ import {
 import { searchRows } from "./search.js";
 import { runEdit } from "./editor.js";
 import { discoverChatFiles } from "./shared.js";
+import { hasTableOperation, runTableOperation } from "./tableOperations.js";
+import { TABLE_HELP } from "./operationCatalog.js";
 
 const HELP_TEXT = [
   "Excel-модуль. Всё, что делают кнопки, можно написать словами.",
@@ -371,7 +373,11 @@ export async function runExcelTool(input) {
   const lower = query.toLowerCase();
 
   if (!query || lower === "help" || lower === "помощь") {
-    return HELP_TEXT;
+    return HELP_TEXT + "\n\nНОВЫЕ ОПЕРАЦИИ EXCEL/CSV\n\n" + TABLE_HELP;
+  }
+
+  if (hasTableOperation(query)) {
+    return runTableOperation(request);
   }
 
   // Листы проверяем раньше правки ячеек: «удали лист Т5» — про структуру

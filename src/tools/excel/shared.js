@@ -97,6 +97,7 @@ export function looksLikeGeneratedReport(filePath) {
   // человек называет свои файлы «замовлення 22.07 Т3 (4.07-21.07.2026).xlsx»,
   // и бот их молча не видел.
   const generatedMarkers = [
+    "table-",
     "sales-order",
     "purchase-order",
     "neprodano",

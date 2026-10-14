@@ -232,9 +232,14 @@
     chip.type = "button";
     chip.className = "chip";
     chip.textContent = action.label;
+    if (action.description) chip.title = action.description;
     chip.addEventListener("click", () => {
       if (action.hint) {
         addBubble("bot", action.hint.join("\n"));
+        if (action.example) {
+          messageInput.value = action.example;
+          messageInput.focus();
+        }
         return;
       }
 
@@ -251,8 +256,31 @@
       const response = await fetch("/api/quick-actions");
       const data = await response.json();
 
+      const functions = document.getElementById("excelFunctions");
+      data.actions.filter(action => action.description).forEach(action => {
+        const card = document.createElement("article");
+        card.className = "excel-function";
+        card.dataset.search = `${action.label} ${action.description}`.toLowerCase();
+        const title = document.createElement("h2");
+        title.textContent = action.label;
+        const description = document.createElement("p");
+        description.textContent = action.description;
+        const demo = document.createElement("p");
+        demo.textContent = `Как работает: ${action.demo}`;
+        const example = document.createElement("code");
+        example.textContent = action.example;
+        const button = renderChip(action);
+        button.textContent = "Вставить пример";
+        card.append(title, description, demo, example, button);
+        functions.appendChild(card);
+      });
+      document.getElementById("excelSearch").addEventListener("input", event => {
+        const query = event.target.value.toLowerCase().trim();
+        functions.querySelectorAll("article").forEach(card => { card.hidden = !card.dataset.search.includes(query); });
+      });
+
       data.actions
-        .filter(action => action.menu !== "criteria")
+        .filter(action => action.menu !== "criteria" && !action.description)
         .forEach(action => quickActions.appendChild(renderChip(action)));
 
       data.criteria.forEach(preset => {
