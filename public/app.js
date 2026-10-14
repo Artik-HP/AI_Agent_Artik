@@ -170,6 +170,13 @@
   });
 
   attachButton.addEventListener("click", () => fileInput.click());
+  document.getElementById("heroUploadButton").addEventListener("click", () => fileInput.click());
+  document.getElementById("heroCatalogButton").addEventListener("click", () => {
+    const catalog = document.getElementById("excelCatalog");
+    catalog.open = true;
+    catalog.scrollIntoView({ behavior: "auto", block: "start" });
+    document.getElementById("excelSearch").focus();
+  });
 
   fileInput.addEventListener("change", async () => {
     const file = fileInput.files?.[0];
@@ -238,6 +245,7 @@
         addBubble("bot", action.hint.join("\n"));
         if (action.example) {
           messageInput.value = action.example;
+          autoResize();
           messageInput.focus();
         }
         return;
@@ -277,6 +285,7 @@
       document.getElementById("excelSearch").addEventListener("input", event => {
         const query = event.target.value.toLowerCase().trim();
         functions.querySelectorAll("article").forEach(card => { card.hidden = !card.dataset.search.includes(query); });
+        document.getElementById("excelEmptyState").hidden = Boolean(functions.querySelector("article:not([hidden])"));
       });
 
       data.actions
@@ -298,5 +307,4 @@
   }
 
   loadQuickActions();
-  messageInput.focus();
 })();

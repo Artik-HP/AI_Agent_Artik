@@ -3,16 +3,17 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI Agent Artik</title>
+<meta name="theme-color" content="#137454">
+<title>Artik — рабочее пространство Excel и CSV</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div class="app">
   <header class="topbar">
     <div class="topbar-title">
-      <span class="topbar-emoji">🤖</span>
+      <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
       <div>
-        <h1>AI Agent Artik</h1>
+        <h1>AI Agent Artik <span class="brand-caption">Рабочее пространство</span></h1>
         <p id="agentModeLabel">Режим: обычный</p>
       </div>
     </div>
@@ -23,26 +24,60 @@
     </div>
   </header>
 
-  <main id="chatLog" class="chat-log" aria-live="polite">
-    <div class="bubble bot">
-      <div class="bubble-text">Привет! Я твой персональный AI-агент. Спроси что-нибудь, пришли Excel-файл или нажми одну из кнопок ниже. 👇</div>
-    </div>
-  </main>
-
-  <details id="excelCatalog" class="excel-catalog">
-    <summary>📚 Новые функции Excel/CSV — описания и примеры</summary>
-    <label for="excelSearch">Найти функцию</label>
-    <input id="excelSearch" type="search" placeholder="Перенос, сводная, дубли…">
-    <div id="excelFunctions" class="excel-functions"></div>
-  </details>
-  <div id="quickActions" class="quick-actions" aria-label="Быстрые действия"></div>
-
-  <form id="composer" class="composer">
-    <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
-    <button type="button" id="attachButton" class="icon-btn" title="Прикрепить Excel/CSV" aria-label="Прикрепить файл">📎</button>
-    <textarea id="messageInput" placeholder="Напиши сообщение..." rows="1" autofocus></textarea>
-    <button type="submit" id="sendButton" class="send-btn" aria-label="Отправить">Отправить</button>
-  </form>
+  <div class="workspace">
+    <section class="conversation" aria-label="Работа с агентом">
+      <section class="workspace-intro" aria-labelledby="workspaceTitle">
+        <div class="intro-copy">
+          <span class="eyebrow">EXCEL &amp; CSV · AI-АССИСТЕНТ</span>
+          <h2 id="workspaceTitle">Больше пользы<br>от каждой таблицы.</h2>
+          <p>Загрузи файл и опиши задачу. Artik подготовит расчёт, отчёт или план перемещения.</p>
+          <div class="intro-actions">
+            <button type="button" id="heroUploadButton" class="primary-btn"><span aria-hidden="true">＋</span> Загрузить таблицу</button>
+            <button type="button" id="heroCatalogButton" class="text-btn">Выбрать функцию <span aria-hidden="true">↗</span></button>
+          </div>
+          <span class="format-note">.xlsx, .xls, .csv</span>
+        </div>
+        <figure class="intro-visual">
+          <img src="/assets/excel-workspace.jpg" alt="Ноутбук с открытой таблицей на рабочем столе" width="1400" height="788" fetchpriority="high">
+          <figcaption><a href="https://unsplash.com/photos/hand-operating-laptop-displaying-data-spreadsheet-on-a-desk-qLf_ML_Rfq8" target="_blank" rel="noopener noreferrer">Gorilla ROI · Unsplash</a></figcaption>
+        </figure>
+      </section>
+      <div class="conversation-heading">
+        <div><span class="section-kicker">ТВОЙ АССИСТЕНТ</span><h2>Давай займёмся делом</h2></div>
+        <span class="workspace-tag">Excel / CSV</span>
+      </div>
+      <main id="chatLog" class="chat-log" aria-label="Сообщения чата" aria-live="polite">
+        <div class="bubble bot welcome-message">
+          <div class="bubble-text">Привет! Помогу навести порядок в таблицах.<br>Прикрепи файл или выбери функцию в каталоге — там есть описание и готовый пример для каждой задачи.</div>
+        </div>
+      </main>
+      <form id="composer" class="composer">
+        <div class="composer-input">
+          <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
+          <button type="button" id="attachButton" class="icon-btn" title="Прикрепить Excel/CSV" aria-label="Прикрепить файл">📎</button>
+          <textarea id="messageInput" placeholder="Напиши сообщение..." aria-label="Сообщение агенту" rows="1"></textarea>
+          <button type="submit" id="sendButton" class="send-btn" aria-label="Отправить"><span>Отправить</span><span aria-hidden="true">↗</span></button>
+        </div>
+        <p class="composer-note">Опиши задачу своими словами или вставь пример из каталога.</p>
+      </form>
+    </section>
+    <aside class="toolbox" aria-label="Инструменты Excel и CSV">
+      <div class="toolbox-heading"><div><span class="section-kicker">ВСЁ ПОД РУКОЙ</span><h2>Инструменты</h2></div><span class="toolbox-icon" aria-hidden="true">▦</span></div>
+      <details id="excelCatalog" class="excel-catalog" open>
+        <summary>📚 Функции и примеры</summary>
+        <p class="catalog-caption">Выбери задачу. Посмотри пример. Примени к своему файлу.</p>
+        <label for="excelSearch">Найти функцию</label>
+        <input id="excelSearch" type="search" placeholder="Перенос, сводная, дубли…">
+        <div id="excelFunctions" class="excel-functions"></div>
+        <p id="excelEmptyState" class="catalog-empty" hidden>Ничего не найдено. Попробуй «перенос», «фильтр» или «экспорт».</p>
+      </details>
+      <details class="quick-menu">
+        <summary>⚡ Быстрые действия</summary>
+        <div id="quickActions" class="quick-actions" aria-label="Быстрые действия"></div>
+      </details>
+      <p class="toolbox-note">Для новых операций результат сохраняется в отдельный файл.</p>
+    </aside>
+  </div>
 </div>
 
 <script src="/app.js"></script>
