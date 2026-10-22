@@ -134,16 +134,16 @@ const HELP_TEXT = [
 ].join("\n");
 
 /**
- * Свой разбор входа: маршрутизатору нужны только запрос, память и чат —
- * files/outDir разбирает уже конкретный модуль-отчёт.
+ * Сохраняет явный выбор файлов при передаче запроса табличным операциям.
  * @param {unknown} input
- * @returns {{ query: string, memories: string[], chatId: string|null }}
+ * @returns {{ query: string, memories: string[], files: string[], chatId: string|null }}
  */
 function normalizeInput(input) {
   if (typeof input === "string") {
     return {
       query: input,
       memories: [],
+      files: [],
       chatId: null
     };
   }
@@ -159,6 +159,7 @@ function normalizeInput(input) {
       memories: Array.isArray(rawMemories)
         ? rawMemories.filter((value) => typeof value === "string")
         : [],
+      files: Array.isArray(record.files) ? record.files.map(String) : [],
       chatId: rawChatId ? String(rawChatId) : null
     };
   }
@@ -166,6 +167,7 @@ function normalizeInput(input) {
   return {
     query: "",
     memories: [],
+    files: [],
     chatId: null
   };
 }

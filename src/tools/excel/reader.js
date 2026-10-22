@@ -5,6 +5,7 @@ import xlsx from "xlsx";
 import * as cptable from "xlsx/dist/cpexcel.full.mjs";
 
 import { dataRoot } from "../../utils/dataDir.js";
+import { isPathInsideRoot } from "../../utils/containedPath.js";
 
 // В актуальном ESM-выпуске SheetJS файловая система и кодировки подключаются явно.
 xlsx.set_fs(fs);
@@ -81,14 +82,7 @@ export function isSpreadsheetFile(filePath) {
  * @returns {boolean}
  */
 function isInsideProject(fullPath) {
-  const normalizedRoot = DATA_ROOT.toLowerCase();
-  const normalizedPath = path.resolve(fullPath).toLowerCase();
-  const rootWithSeparator = normalizedRoot.endsWith(path.sep)
-    ? normalizedRoot
-    : normalizedRoot + path.sep;
-
-  return normalizedPath === normalizedRoot ||
-    normalizedPath.startsWith(rootWithSeparator);
+  return isPathInsideRoot(DATA_ROOT, fullPath);
 }
 
 /**

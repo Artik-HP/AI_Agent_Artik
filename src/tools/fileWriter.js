@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isPathInsideRoot } from "../utils/containedPath.js";
 
 const SAFE_ROOT = process.cwd();
 
@@ -12,11 +13,12 @@ export async function writeFileTool(input) {
 
   const fullPath = path.resolve(SAFE_ROOT, filePath);
 
-  if (fullPath !== SAFE_ROOT && !fullPath.startsWith(SAFE_ROOT + path.sep)) {
+  if (!isPathInsideRoot(SAFE_ROOT, fullPath)) {
     return "Нельзя писать файлы вне проекта.";
   }
 
-  if (/^\.env(\..*)?$/i.test(path.basename(fullPath))) {
+  if (/^\.env(\..*)?$/i.test(path.basename(fullPath)) ||
+      fs.existsSync(fullPath) && /^\.env(\..*)?$/i.test(path.basename(fs.realpathSync(fullPath)))) {
     return "Нельзя перезаписывать файлы с переменными окружения (.env*) — там секреты.";
   }
 

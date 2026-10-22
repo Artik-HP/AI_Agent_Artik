@@ -3,83 +3,70 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="theme-color" content="#137454">
+<meta name="theme-color" content="#f5f6f8">
 <title>Artik — рабочее пространство Excel и CSV</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <div class="topbar-title">
-      <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
-      <div>
-        <h1>AI Agent Artik <span class="brand-caption">Рабочее пространство</span></h1>
-        <p id="agentModeLabel">Режим: обычный</p>
+<a class="skip-link" href="#messageInput">Перейти к сообщению</a>
+<main class="app">
+  <figure class="workspace-visual">
+    <img src="/assets/excel-workspace.jpg" alt="Ноутбук с открытой таблицей на рабочем столе" width="1400" height="788" fetchpriority="high">
+    <figcaption><a href="https://unsplash.com/photos/hand-operating-laptop-displaying-data-spreadsheet-on-a-desk-qLf_ML_Rfq8" target="_blank" rel="noopener noreferrer">Фото: Gorilla ROI / Unsplash</a></figcaption>
+  </figure>
+  <section class="workspace-intro" aria-labelledby="workspaceTitle">
+    <p class="eyebrow">ARTIK <span>/</span> AI-АССИСТЕНТ</p>
+    <h1 id="workspaceTitle">Таблицы. Задачи. Готово.</h1>
+    <p class="intro-description">От первого файла до готового результата.<br> Анализируй данные, управляй товарами и автоматизируй рутину.</p>
+    <div class="intro-actions">
+      <button type="button" id="heroUploadButton" class="button button-primary"><img class="icon" src="/assets/icons/upload.svg" alt="">Загрузить таблицу</button>
+      <button type="button" id="heroCatalogButton" class="button button-secondary"><img class="icon" src="/assets/icons/layout-grid.svg" alt="">Выбрать функцию</button>
+    </div>
+    <p class="format-note">Excel и CSV <span>·</span> .xlsx, .xls, .csv <span>·</span> до 15 МБ</p>
+  </section>
+  <section class="conversation panel" aria-labelledby="chatTitle">
+    <div class="conversation-heading">
+      <div class="chat-title"><span class="assistant-icon"><img class="icon" src="/assets/icons/sparkles.svg" alt=""></span><div><h2 id="chatTitle">Твой рабочий диалог</h2><p id="agentModeLabel">Режим: обычный</p></div></div>
+      <div class="agent-switch" role="group" aria-label="Режим агента">
+        <button type="button" class="mode-btn active" data-mode="default" aria-pressed="true"><img class="icon" src="/assets/icons/sparkles.svg" alt="">Обычный</button>
+        <button type="button" class="mode-btn" data-mode="coder" aria-pressed="false"><img class="icon" src="/assets/icons/code.svg" alt="">Программист</button>
+        <button type="button" class="mode-btn" data-mode="architect" aria-pressed="false"><img class="icon" src="/assets/icons/blocks.svg" alt="">Архитектор</button>
       </div>
     </div>
-    <div class="agent-switch" role="group" aria-label="Режим агента">
-      <button type="button" class="mode-btn active" data-mode="default">Обычный</button>
-      <button type="button" class="mode-btn" data-mode="coder">Программист</button>
-      <button type="button" class="mode-btn" data-mode="architect">Архитектор</button>
+    <div id="chatLog" class="chat-log" role="log" aria-label="Сообщения чата" aria-live="polite" aria-relevant="additions">
+      <div class="bubble bot welcome-message"><div class="bubble-text">Привет! С чего начнём?<br>Загрузи таблицу, выбери функцию или просто опиши задачу. Я помогу с расчётами, отчётами и перемещением товаров.</div></div>
     </div>
-  </header>
-
-  <div class="workspace">
-    <section class="conversation" aria-label="Работа с агентом">
-      <section class="workspace-intro" aria-labelledby="workspaceTitle">
-        <div class="intro-copy">
-          <span class="eyebrow">EXCEL &amp; CSV · AI-АССИСТЕНТ</span>
-          <h2 id="workspaceTitle">Больше пользы<br>от каждой таблицы.</h2>
-          <p>Загрузи файл и опиши задачу. Artik подготовит расчёт, отчёт или план перемещения.</p>
-          <div class="intro-actions">
-            <button type="button" id="heroUploadButton" class="primary-btn"><span aria-hidden="true">＋</span> Загрузить таблицу</button>
-            <button type="button" id="heroCatalogButton" class="text-btn">Выбрать функцию <span aria-hidden="true">↗</span></button>
-          </div>
-          <span class="format-note">.xlsx, .xls, .csv</span>
-        </div>
-        <figure class="intro-visual">
-          <img src="/assets/excel-workspace.jpg" alt="Ноутбук с открытой таблицей на рабочем столе" width="1400" height="788" fetchpriority="high">
-          <figcaption><a href="https://unsplash.com/photos/hand-operating-laptop-displaying-data-spreadsheet-on-a-desk-qLf_ML_Rfq8" target="_blank" rel="noopener noreferrer">Gorilla ROI · Unsplash</a></figcaption>
-        </figure>
-      </section>
-      <div class="conversation-heading">
-        <div><span class="section-kicker">ТВОЙ АССИСТЕНТ</span><h2>Давай займёмся делом</h2></div>
-        <span class="workspace-tag">Excel / CSV</span>
+    <form id="composer" class="composer">
+      <div class="composer-input">
+        <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
+        <button type="button" id="attachButton" class="icon-btn" title="Прикрепить Excel/CSV" aria-label="Прикрепить файл"><img class="icon" src="/assets/icons/paperclip.svg" alt=""></button>
+        <textarea id="messageInput" placeholder="Что нужно сделать?" aria-label="Сообщение агенту" rows="1"></textarea>
+        <button type="submit" id="sendButton" class="button button-primary send-btn" aria-label="Отправить"><span>Отправить</span><img class="icon" src="/assets/icons/arrow-up.svg" alt=""></button>
       </div>
-      <main id="chatLog" class="chat-log" aria-label="Сообщения чата" aria-live="polite">
-        <div class="bubble bot welcome-message">
-          <div class="bubble-text">Привет! Помогу навести порядок в таблицах.<br>Прикрепи файл или выбери функцию в каталоге — там есть описание и готовый пример для каждой задачи.</div>
-        </div>
-      </main>
-      <form id="composer" class="composer">
-        <div class="composer-input">
-          <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
-          <button type="button" id="attachButton" class="icon-btn" title="Прикрепить Excel/CSV" aria-label="Прикрепить файл">📎</button>
-          <textarea id="messageInput" placeholder="Напиши сообщение..." aria-label="Сообщение агенту" rows="1"></textarea>
-          <button type="submit" id="sendButton" class="send-btn" aria-label="Отправить"><span>Отправить</span><span aria-hidden="true">↗</span></button>
-        </div>
-        <p class="composer-note">Опиши задачу своими словами или вставь пример из каталога.</p>
-      </form>
-    </section>
-    <aside class="toolbox" aria-label="Инструменты Excel и CSV">
-      <div class="toolbox-heading"><div><span class="section-kicker">ВСЁ ПОД РУКОЙ</span><h2>Инструменты</h2></div><span class="toolbox-icon" aria-hidden="true">▦</span></div>
-      <details id="excelCatalog" class="excel-catalog" open>
-        <summary>📚 Функции и примеры</summary>
-        <p class="catalog-caption">Выбери задачу. Посмотри пример. Примени к своему файлу.</p>
-        <label for="excelSearch">Найти функцию</label>
-        <input id="excelSearch" type="search" placeholder="Перенос, сводная, дубли…">
-        <div id="excelFunctions" class="excel-functions"></div>
-        <p id="excelEmptyState" class="catalog-empty" hidden>Ничего не найдено. Попробуй «перенос», «фильтр» или «экспорт».</p>
-      </details>
-      <details class="quick-menu">
-        <summary>⚡ Быстрые действия</summary>
-        <div id="quickActions" class="quick-actions" aria-label="Быстрые действия"></div>
-      </details>
-      <p class="toolbox-note">Для новых операций результат сохраняется в отдельный файл.</p>
-    </aside>
-  </div>
-</div>
-
+      <div class="composer-footer"><p id="requestStatus" role="status" aria-live="polite">Готов к работе</p><span>Enter — отправить <span>·</span> Shift + Enter — новая строка</span></div>
+    </form>
+  </section>
+  <section id="excelCatalog" class="toolbox" aria-labelledby="toolsTitle">
+    <div class="toolbox-heading"><p class="eyebrow">МЕНЬШЕ РУТИНЫ, БОЛЬШЕ РЕЗУЛЬТАТА</p><h2 id="toolsTitle">Всё для работы с данными</h2><p>Выбери действие. Настрой параметры. Получи результат в диалоге.</p></div>
+    <div class="catalog-controls">
+      <label class="search-field" for="excelSearch"><img class="icon" src="/assets/icons/search.svg" alt=""><span class="sr-only">Найти функцию</span><input id="excelSearch" type="search" placeholder="Найти функцию: перенос, сводная, дубли…" aria-controls="excelFunctions"></label>
+      <div id="categoryFilters" class="category-filters" role="group" aria-label="Категории функций">
+        <button type="button" class="category-btn active" data-category="all" aria-pressed="true">Все функции</button>
+        <button type="button" class="category-btn" data-category="analytics" aria-pressed="false">Аналитика</button>
+        <button type="button" class="category-btn" data-category="clean" aria-pressed="false">Очистка</button>
+        <button type="button" class="category-btn" data-category="structure" aria-pressed="false">Структура</button>
+        <button type="button" class="category-btn" data-category="goods" aria-pressed="false">Товары и закупки</button>
+        <button type="button" class="category-btn" data-category="automation" aria-pressed="false">Автоматизация</button>
+      </div>
+    </div>
+    <div class="catalog-meta"><span id="catalogCount" role="status" aria-live="polite">Загрузка функций…</span><span><img class="icon" src="/assets/icons/mouse-pointer2.svg" alt="">Действие или готовый пример</span></div>
+    <div id="catalogError" class="catalog-error panel" hidden><img class="icon" src="/assets/icons/circle-alert.svg" alt=""><p>Не удалось загрузить функции. Проверь соединение и попробуй ещё раз.</p><button id="retryActionsButton" type="button" class="button button-secondary">Повторить загрузку</button></div>
+    <div id="excelFunctions" class="excel-functions" aria-busy="true"><div id="quickActions" class="quick-actions" aria-label="Быстрые действия"></div></div>
+    <div id="excelEmptyState" class="catalog-empty panel" hidden><img class="icon" src="/assets/icons/search.svg" alt=""><h3>Такой функции не найдено</h3><p>Попробуй другой запрос или открой все категории.</p><button id="resetSearchButton" type="button" class="button button-secondary">Сбросить фильтры</button></div>
+    <p class="toolbox-note">Примеры можно изменить перед отправкой. Готовые отчёты и изображения появятся в диалоге.</p>
+  </section>
+  <footer class="page-footer"><span>Artik <span>/</span> Рабочее пространство</span><span>Excel · CSV · AI</span></footer>
+</main>
 <script src="/app.js"></script>
 </body>
 </html>

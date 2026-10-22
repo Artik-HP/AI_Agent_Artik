@@ -6,6 +6,7 @@ export default defineConfig([
   {
     ignores: [
       "coverage/**",
+      ".tmpcheck/**",
       "node_modules/**"
     ]
   },

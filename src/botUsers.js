@@ -1,11 +1,10 @@
-import fs from "node:fs";
-
 import {
   initDatabase,
   isDatabaseConfigured,
   dbQuery
 } from "./database.js";
-import { dataPath, dataRoot } from "./utils/dataDir.js";
+import { dataPath } from "./utils/dataDir.js";
+import { readJsonStore, updateJsonStore } from "./utils/jsonStore.js";
 
 /**
  * Регистрация доступа к Telegram-боту по коду. Кто прислал верный код через
@@ -26,34 +25,17 @@ import { dataPath, dataRoot } from "./utils/dataDir.js";
 // Файловый fallback (без DATABASE_URL) — на DATA_DIR, как memory.json/projects.json.
 const BOT_USERS_FILE = dataPath("bot_users.json");
 
-/** @type {Record<string, BotUserRecord>} */
-let store = load();
 /** @type {boolean} */
 let databaseReady = false;
 
 /**
- * @returns {Record<string, BotUserRecord>}
+ * @param {unknown} value
+ * @returns {boolean}
  */
-function load() {
-  if (!fs.existsSync(BOT_USERS_FILE)) {
-    return {};
-  }
-
-  const raw = fs.readFileSync(BOT_USERS_FILE, "utf8");
-
-  if (!raw.trim()) {
-    return {};
-  }
-
-  return JSON.parse(raw);
-}
-
-/**
- * @returns {void}
- */
-function persistFile() {
-  fs.mkdirSync(dataRoot(), { recursive: true });
-  fs.writeFileSync(BOT_USERS_FILE, JSON.stringify(store, null, 2), "utf8");
+function isBotUserRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    typeof value.username === "string" && typeof value.role === "string" &&
+    typeof value.isActive === "boolean" && typeof value.createdAt === "string";
 }
 
 /**
@@ -96,7 +78,8 @@ export async function isRegistered(chatId) {
     return result.rows.length > 0 && result.rows[0].is_active === true;
   }
 
-  return Boolean(store[key]?.isActive);
+  const store = await readJsonStore(BOT_USERS_FILE, isBotUserRecord);
+  return store[key]?.isActive === true;
 }
 
 /**
@@ -123,13 +106,14 @@ export async function registerUser(chatId, username) {
     return;
   }
 
-  store[key] = {
-    username: name || "",
-    role: store[key]?.role || "user",
-    isActive: true,
-    createdAt: store[key]?.createdAt || new Date().toISOString()
-  };
-  persistFile();
+  await updateJsonStore(BOT_USERS_FILE, store => {
+    store[key] = {
+      username: name || "",
+      role: store[key]?.role || "user",
+      isActive: store[key]?.isActive ?? true,
+      createdAt: store[key]?.createdAt || new Date().toISOString()
+    };
+  }, isBotUserRecord);
 }
 
 /**
@@ -146,6 +130,7 @@ export async function removeUser(chatId) {
     return;
   }
 
-  delete store[key];
-  persistFile();
+  await updateJsonStore(BOT_USERS_FILE, store => {
+    delete store[key];
+  }, isBotUserRecord);
 }

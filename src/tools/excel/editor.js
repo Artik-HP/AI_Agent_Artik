@@ -15,6 +15,7 @@ import {
   resolveProjectPath
 } from "./reader.js";
 import { askModel } from "../../model.js";
+import { parseModelJson } from "../../utils/modelJson.js";
 import { dataPath } from "../../utils/dataDir.js";
 import { normalizeInput, resolveFiles } from "./shared.js";
 import { COLUMN_ALIASES } from "./search.js";
@@ -102,7 +103,7 @@ export async function buildEditPlan(request) {
   let plan;
 
   try {
-    plan = JSON.parse(response);
+    plan = parseModelJson(response);
   } catch {
     plan = { edits: [] };
   }

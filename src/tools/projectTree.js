@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isPathInsideRoot } from "../utils/containedPath.js";
 
 const IGNORE = new Set([
   "node_modules",
@@ -39,7 +40,7 @@ export default {
     const root = process.cwd();
     const target = path.resolve(root, input || ".");
 
-    if (target !== root && !target.startsWith(root + path.sep)) {
+    if (!isPathInsideRoot(root, target)) {
       return "Нельзя смотреть папки вне проекта.";
     }
 

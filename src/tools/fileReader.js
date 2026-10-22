@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isPathInsideRoot } from "../utils/containedPath.js";
 
 /** @type {string} */
 const SAFE_ROOT = process.cwd();
@@ -28,7 +29,7 @@ export async function readFileTool(filePath) {
 
   const fullPath = path.resolve(SAFE_ROOT, normalizedPath);
 
-  if (fullPath !== SAFE_ROOT && !fullPath.startsWith(SAFE_ROOT + path.sep)) {
+  if (!isPathInsideRoot(SAFE_ROOT, fullPath)) {
     return "Нельзя читать файлы вне проекта.";
   }
 
@@ -38,6 +39,10 @@ export async function readFileTool(filePath) {
 
   if (!fs.existsSync(fullPath)) {
     return `Файл не найден: ${normalizedPath}`;
+  }
+
+  if (/^\.env(\..*)?$/i.test(path.basename(fs.realpathSync(fullPath)))) {
+    return "Нельзя читать файлы с переменными окружения (.env*) — там секреты.";
   }
 
   const stat = fs.statSync(fullPath);

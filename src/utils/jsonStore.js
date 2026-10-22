@@ -7,9 +7,10 @@ import lockfile from "proper-lockfile";
  * Читает актуальный JSON, а не копию, загруженную при старте процесса.
  * @template T
  * @param {string} filePath
- * @returns {Promise<Record<string, T[]>>}
+ * @param {(value: unknown) => boolean} [validateValue]
+ * @returns {Promise<Record<string, T>>}
  */
-export async function readJsonStore(filePath) {
+export async function readJsonStore(filePath, validateValue = Array.isArray) {
   let raw;
   try {
     raw = await fs.readFile(filePath, "utf8");
@@ -19,10 +20,10 @@ export async function readJsonStore(filePath) {
   }
 
   try {
-    const store = raw.trim() ? JSON.parse(raw) : {};
+    const store = JSON.parse(raw);
     if (!store || typeof store !== "object" || Array.isArray(store) ||
-        Object.values(store).some(value => !Array.isArray(value))) {
-      throw new Error("ожидается объект со списками записей по чатам");
+        Object.values(store).some(value => !validateValue(value))) {
+      throw new Error("неверная структура записей");
     }
     return store;
   } catch (error) {
@@ -36,10 +37,11 @@ export async function readJsonStore(filePath) {
  * ошибка записи не оставляет исходный файл пустым или частично записанным.
  * @template T, R
  * @param {string} filePath
- * @param {(store: Record<string, T[]>) => R} mutate
+ * @param {(store: Record<string, T>) => R} mutate
+ * @param {(value: unknown) => boolean} [validateValue]
  * @returns {Promise<R>}
  */
-export async function updateJsonStore(filePath, mutate) {
+export async function updateJsonStore(filePath, mutate, validateValue = Array.isArray) {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const release = await lockfile.lock(filePath, {
     realpath: false,
@@ -50,7 +52,7 @@ export async function updateJsonStore(filePath, mutate) {
   const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
 
   try {
-    const store = await readJsonStore(filePath);
+    const store = await readJsonStore(filePath, validateValue);
     const result = mutate(store);
     const file = await fs.open(temporaryPath, "wx", 0o600);
     try {

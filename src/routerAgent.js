@@ -1,4 +1,5 @@
 import { askModel } from "./model.js";
+import { parseModelJson } from "./utils/modelJson.js";
 
 const DEFAULT_ROUTE = {
   tool: "none",
@@ -132,7 +133,7 @@ export async function chooseTool(text) {
   ], process.env.MODEL_ROUTER);
 
   try {
-    const route = JSON.parse(response);
+    const route = parseModelJson(response);
     if (!route || typeof route !== "object" || Array.isArray(route) ||
         typeof route.tool !== "string" || typeof route.input !== "string" ||
         !["none", "weather", "youtube", "codebase", "search", "webReader", "draw", "excel", "projects"].includes(route.tool)) {

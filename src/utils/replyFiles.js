@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { dataRoot } from "./dataDir.js";
+import { isPathInsideRoot } from "./containedPath.js";
 
 /**
  * Картинку рисует OpenRouter и отдаёт её как base64 — drawImage.js decode-ит
@@ -19,7 +20,7 @@ export function getImageReply(answer) {
 
   const filePath = path.resolve(dataRoot(), String(match[1]).trim());
 
-  if (!fs.existsSync(filePath)) {
+  if (!isPathInsideRoot(dataRoot(), filePath) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     return null;
   }
 
@@ -46,7 +47,7 @@ export function getDocumentReply(answer) {
 
   const filePath = path.resolve(dataRoot(), String(match[1]).trim());
 
-  if (!fs.existsSync(filePath)) {
+  if (!isPathInsideRoot(dataRoot(), filePath) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     return null;
   }
 

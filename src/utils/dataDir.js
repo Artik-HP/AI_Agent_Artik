@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 /**
  * Корень постоянных данных (загрузки, отчёты, бэкапы, память, логи) — в
@@ -30,9 +31,17 @@ export function dataPath(...segments) {
  */
 export function assertDataDirWritable() {
   const root = dataRoot();
-  const probePath = path.join(root, ".write-check");
+  const probePath = path.join(root, `.write-check-${process.pid}-${randomUUID()}`);
 
   fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(probePath, "");
-  fs.rmSync(probePath, { force: true });
+  const probe = fs.openSync(probePath, "wx", 0o600);
+  try {
+    fs.writeSync(probe, "probe");
+  } finally {
+    try {
+      fs.closeSync(probe);
+    } finally {
+      fs.rmSync(probePath, { force: true });
+    }
+  }
 }
