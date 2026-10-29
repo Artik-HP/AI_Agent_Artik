@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { evaluateArithmetic } from "./utils/arithmetic.js";
 /**
  * Генерирует UUID v4.
  * @returns {string} UUID
@@ -85,9 +86,7 @@ export function calculate(expression) {
   try {
     // try — пробуем выполнить код
 
-const result = Function(
-  `"use strict"; return (${normalized});`
-)();
+const result = evaluateArithmetic(normalized);
 
     if (!Number.isFinite(result)) {
       // Number.isFinite() — проверяет, что результат нормальное конечное число
