@@ -29,7 +29,7 @@ test("fun core on real isolated PostgreSQL: migrations economy Telegram and reco
   await query("CREATE TABLE memories(id SERIAL PRIMARY KEY,chat_id TEXT NOT NULL,content TEXT NOT NULL)");
   await query("INSERT INTO memories(chat_id,content) VALUES('old','protected work fact')");
   await t.test("migrations are atomic repeatable and preserve existing data", async () => {
-    assert.equal((await migrate(transaction, files)).length, 2);
+    assert.deepEqual(await migrate(transaction, files), ["001_existing_schema.sql", "002_fun_core.sql", "rpg/001_characters.sql"]);
     assert.deepEqual(await migrate(transaction, files), []);
     const windowsCopy = pathToFileURL(path.join(process.cwd(), "windows-migration.sql"));
     fs.writeFileSync(windowsCopy, fs.readFileSync(files[0].url, "utf8").replace(/\r?\n/g, "\r\n"));
@@ -73,6 +73,22 @@ test("fun core on real isolated PostgreSQL: migrations economy Telegram and reco
     now = new Date("2026-11-01T10:00:00Z");
     assert.equal((await service.claimDaily(actor)).coins, 20);
     assert.equal((await service.profile(actor.userId)).streak, 1);
+  });
+  await t.test("RPG sheet updates serialize per user, replay once and survive in PostgreSQL", async () => {
+    const rpg = (await import("../src/fun/plugins/rpg/rules.js")).applyCharacterAction;
+    const at = refId => ({ ...actor, refId });
+    const stats = { str: 8, dex: 15, con: 13, int: 12, wis: 10, cha: 14 };
+    await service.saveCharacter(at("rpg:create"), (sheet, context) => rpg(sheet, { action: "create", name: "Лира", origin: "elf", class: "rogue", stats, origin_bonus: "dex" }, context));
+    await assert.rejects(service.saveCharacter(at("rpg:again"), (sheet, context) => rpg(sheet, { action: "create", name: "Дубль", origin: "elf", class: "rogue", stats, origin_bonus: "dex" }, context)), /уже есть/);
+    await Promise.all(Array.from({ length: 5 }, (_, i) => service.saveCharacter(at(`rpg:gold:${i}`), (sheet, context) => rpg(sheet, { action: "adventure", gold_change: 7 }, context))));
+    const replay = await service.saveCharacter(at("rpg:gold:0"), (sheet, context) => rpg(sheet, { action: "adventure", gold_change: 7 }, context));
+    assert.equal(replay.replayed, true);
+    const sheet = await service.character(actor.userId);
+    assert.equal(sheet.name, "Лира"); assert.equal(sheet.gold, 45);
+    assert.equal((await query("SELECT count(*) FROM fun_events WHERE user_id=$1 AND type LIKE 'rpg.%'", [actor.userId])).rows[0].count, "6");
+    assert.equal(await service.enabled("rpg", actor.chatId), true);
+    await service.saveCharacter(at("rpg:retire"), (current, context) => rpg(current, { action: "retire" }, context));
+    assert.equal(await service.character(actor.userId), null);
   });
   await t.test("concurrent budget reservations enforce one daily token limit", async () => {
     process.env.FUN_DAILY_TOKEN_LIMIT = "100";

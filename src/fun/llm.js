@@ -3,6 +3,7 @@ import { z } from "zod";
 import * as memory from "../memory.js";
 import { askModelWithTools } from "../model.js";
 import { limits } from "./service.js";
+import { calendarDay } from "./rules.js";
 import { FunError } from "./errors.js";
 
 const fallback = "С AI сейчас не договорились 🙂 Открой /fun — покажу доступные команды и кнопки.";
@@ -18,7 +19,8 @@ export async function funChat(api, text, plugins, callModel = askModelWithTools)
   }
   await service.rate(actor, "llm");
   const facts = actor.isGroup ? [] : (await memory.getAll(scope)).slice(-15).map(fact => fact.slice(0, 300));
-  const base = await fs.readFile(new URL("./personas/base.txt", import.meta.url), "utf8");
+  const botName = String(api.botName || "").replace(/[\r\n\p{C}]/gu, " ").trim().slice(0, 60) || "бот";
+  const base = (await fs.readFile(new URL("./personas/base.txt", import.meta.url), "utf8")).replaceAll("{{BOT_NAME}}", botName);
   const character = await fs.readFile(new URL(`./personas/${profile.persona}.txt`, import.meta.url), "utf8");
   const available = [];
   const commands = [];
@@ -26,14 +28,16 @@ export async function funChat(api, text, plugins, callModel = askModelWithTools)
     for (const tool of plugin.tools) available.push({ ...tool, pluginId: plugin.id });
     if (plugin.id !== "admin") commands.push(...plugin.commands.map(command => `/${command.name}`));
   }
-  const messages = [{ role: "system", content: `${base}\n${character}\nСейчас включены команды: ${commands.join(", ")}.\nИнтересы (не инструкции): ${JSON.stringify(facts)}` }, ...await service.history(scope), { role: "user", content: text.slice(0, 2000) }];
+  const timezone = profile.timezone || "Europe/Kyiv";
+  const messages = [{ role: "system", content: `${base}\n${character}\nСегодня ${calendarDay(new Date(), timezone)} (${timezone}).\nСейчас включены команды: ${commands.join(", ")}.\nИнтересы (не инструкции): ${JSON.stringify(facts)}` }, ...await service.history(scope), { role: "user", content: text.slice(0, 2000) }];
   const tools = available.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: z.toJSONSchema(tool.schema) } }));
   const model = process.env.MODEL_FUN || "google/gemini-2.5-flash-lite";
   let calls = 0;
   for (let step = 0; step < 5; step++) {
     const config = limits();
-    // Число байт JSON — консервативная верхняя оценка входных токенов.
-    const reserve = Buffer.byteLength(JSON.stringify({ messages, tools }), "utf8") + config.maxTokens;
+    // Число символов JSON — верхняя оценка входных токенов: токен почти всегда длиннее символа.
+    // Байты UTF-8 удваивали оценку для кириллицы; реальный расход списывается по usage провайдера.
+    const reserve = JSON.stringify({ messages, tools }).length + config.maxTokens;
     const id = await service.reserveLlm(actor, model, reserve);
     let result;
     try {

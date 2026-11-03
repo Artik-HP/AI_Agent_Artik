@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { dbQuery, dbTransaction, isDatabaseConfigured } from "../database.js";
 import { emitEvent } from "./events.js";
-import { dailyReward } from "./rules.js";
+import { calendarDay, dailyReward } from "./rules.js";
 import { FunError, unavailable } from "./errors.js";
 
 const profileSql = "SELECT p.*, to_char(last_daily_date,'YYYY-MM-DD') AS last_daily_date FROM fun_profiles p WHERE user_id=$1";
@@ -105,6 +105,26 @@ export class FunService {
     await this.transaction(async client => {
       await client.query("UPDATE fun_profiles SET persona=$2 WHERE user_id=$1", [ctx.userId, persona]);
       await emitEvent(client, { ...ctx, type: "persona.changed", refId: `${ctx.refId}:persona`, data: { persona } });
+    });
+  }
+
+  async character(userId) {
+    return (await this.query("SELECT sheet FROM fun_characters WHERE user_id=$1", [userId])).rows[0]?.sheet || null;
+  }
+
+  /** Лист меняет чистый редьюсер под блокировкой профиля; повтор того же refId ничего не меняет. */
+  async saveCharacter(ctx, change) {
+    return this.transaction(async client => {
+      const profile = (await client.query("SELECT timezone FROM fun_profiles WHERE user_id=$1 FOR UPDATE", [ctx.userId])).rows[0];
+      if (!profile) throw unavailable();
+      const sheet = (await client.query("SELECT sheet FROM fun_characters WHERE user_id=$1", [ctx.userId])).rows[0]?.sheet || null;
+      const refId = `${ctx.refId}:rpg`;
+      if ((await client.query("SELECT 1 FROM fun_events WHERE ref_id=$1", [refId])).rowCount) return { sheet, replayed: true };
+      const result = change(sheet, { day: calendarDay(this.now(), profile.timezone) });
+      if (result.sheet) await client.query("INSERT INTO fun_characters(user_id,sheet) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET sheet=EXCLUDED.sheet,updated_at=now()", [ctx.userId, JSON.stringify(result.sheet)]);
+      else await client.query("DELETE FROM fun_characters WHERE user_id=$1", [ctx.userId]);
+      await emitEvent(client, { ...ctx, type: result.event, refId, data: result.data });
+      return result;
     });
   }
 

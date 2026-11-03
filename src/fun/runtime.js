@@ -62,7 +62,7 @@ export function createFunRuntime({ service = new FunService(), plugins = loadPlu
     const buttons = [];
     for (let i = 0; i < choices.length; i += 2) buttons.push(choices.slice(i, i + 2));
     if (!actor.isGroup) buttons.push([{ title: "💼 Рабочий режим", command: "work" }]);
-    return { text: "🎮 Фан-режим\nПрофиль, бонусы, рейтинг и характер бота — выбирай. Игры появятся на следующем этапе.\nВ личке можно написать «запомни люблю космос». /work — вернуться к делам.", buttons };
+    return { text: "🎮 Фан-режим\nПрофиль, бонусы, рейтинг, RPG-герой и характер бота — выбирай. Квест, викторину или мини-игру — просто попроси сообщением.\nВ личке можно написать «запомни люблю космос». /work — вернуться к делам.", buttons };
   }
 
   async function execute(ctx, actor, command, args, registry, plugin, text) {
@@ -79,7 +79,7 @@ export function createFunRuntime({ service = new FunService(), plugins = loadPlu
     if (!await service.claimUpdate(actor.refId)) return;
     try {
       await service.rate(actor);
-      const api = { service, actor, featureIds: ["core", "groups", ...registry.map(item => item.id)] };
+      const api = { service, actor, botName: ctx.botInfo?.first_name, featureIds: ["core", "groups", ...registry.map(item => item.id)] };
       if (command === "work") {
         await service.setMode(actor, "work");
         await ctx.reply("💼 Рабочий режим включён. Excel, файлы и рабочие команды снова здесь.");

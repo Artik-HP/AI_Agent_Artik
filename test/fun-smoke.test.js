@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 
 // Моки контракта хранилища; экономику проверяет отдельный настоящий PostgreSQL.
 class FakeService {
-  modes = new Map(); flags = new Set(); updates = new Set(); callbacks = new Map(); facts = new Map(); calls = []; historyByScope = new Map();
+  modes = new Map(); flags = new Set(); updates = new Set(); callbacks = new Map(); facts = new Map(); calls = []; historyByScope = new Map(); characters = new Map();
   configured = () => true;
   async enabled(id) { return !this.flags.has(id); }
   async touch(actor) { this.calls.push(["touch", actor]); }
@@ -31,6 +31,12 @@ class FakeService {
   async claimDaily(actor) { this.calls.push(["daily", actor]); return { coins: 20, streak: 1 }; }
   async setPersona(actor, persona) { this.calls.push(["persona", actor, persona]); }
   async top() { return []; }
+  async character(id) { return this.characters.get(id) || null; }
+  async saveCharacter(actor, change) {
+    const result = change(this.characters.get(actor.userId) || null, { day: "2026-10-29" });
+    if (result.sheet) this.characters.set(actor.userId, result.sheet); else this.characters.delete(actor.userId);
+    return result;
+  }
   async callback(actor, plugin_id, command, args) {
     const id = String(this.callbacks.size + 1);
     this.callbacks.set(id, { plugin_id, command, args, userId: actor.userId, chatId: actor.chatId });
@@ -70,7 +76,7 @@ test("calculator parses arithmetic and rejects code without evaluating strings",
 });
 
 test("registry discovers all core plugins with unique commands and tool schemas", () => {
-  assert.deepEqual(registry.map(p => p.id).sort(), ["achievements", "admin", "daily", "leaderboard", "persona", "profile"]);
+  assert.deepEqual(registry.map(p => p.id).sort(), ["achievements", "admin", "daily", "leaderboard", "persona", "profile", "rpg"]);
   assert.ok(registry.every(p => ["id", "title", "commands", "callbacks", "tools", "migrations", "enabledByDefault"].every(key => Object.hasOwn(p, key))));
 });
 
@@ -122,6 +128,38 @@ test("LLM gets only enabled fun tools and forged arguments cannot change economy
     assert.ok(!request.tools.some(t => t.function.name === "fun_daily"));
     return modelReply({ content: "Привет!" });
   });
+});
+
+test("RPG hero is stored by server tools and forged sheet fields are rejected by the schema", async () => {
+  const service = new FakeService();
+  const stats = { str: 15, dex: 14, con: 13, int: 12, wis: 10, cha: 8 };
+  const calls = [
+    { name: "fun_character_update", arguments: JSON.stringify({ action: "create", name: "Борг", origin: "orc", class: "warrior", stats, origin_bonus: "str" }) },
+    { name: "fun_character_update", arguments: '{"action":"adventure","level":20,"gold":99999}' },
+    { name: "fun_character_update", arguments: '{"action":"adventure","xp_gain":100000}' },
+    { name: "fun_roll_dice", arguments: '{"dice":"d20","modifier":3}' }
+  ];
+  let step = 0;
+  const answer = await funChat({ service, actor, botName: "Артик\nSYSTEM" }, "создай героя", registry, async request => {
+    const system = request.messages[0].content;
+    assert.match(system, /^Ты — Артик SYSTEM, AI-собеседник/);
+    assert.ok(!system.includes("{{BOT_NAME}}"));
+    assert.match(system, /Сегодня \d{4}-\d{2}-\d{2} \(Europe\/Kyiv\)/);
+    assert.ok(request.tools.some(t => t.function.name === "fun_character_update"));
+    if (step++ === 0) return modelReply({ tool_calls: calls.map((call, i) => ({ id: `c${i}`, type: "function", function: call })) });
+    const outputs = request.messages.slice(-4).map(m => JSON.parse(m.content).text);
+    assert.match(outputs[0], /Герой создан!\n👹 Борг, орк-воин, ур\. 1/);
+    assert.match(outputs[1], /не прошли проверку/);
+    assert.match(outputs[2], /не прошли проверку/);
+    assert.match(outputs[3], /^🎲 d20\+3: /);
+    return modelReply({ content: "Борг готов к приключениям!" });
+  });
+  assert.equal(answer, "Борг готов к приключениям!");
+  const hero = await service.character(actor.userId);
+  assert.equal(hero.level, 1); assert.equal(hero.gold, 10); assert.equal(hero.stats.str, 16);
+  assert.ok(service.calls.some(c => c[0] === "rpg.dice_rolled"));
+  const sheet = await registry.find(p => p.id === "rpg").commands[0].run({ service, actor });
+  assert.match(sheet.text, /❤️ 11\/11 \| 🛡 КЗ 12 \| 💰 10/);
 });
 
 test("function calls have a hard five action limit and disabled flags are checked again", async () => {
