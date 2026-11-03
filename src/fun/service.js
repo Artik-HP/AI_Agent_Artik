@@ -16,8 +16,9 @@ export function limits() {
   };
   return {
     requests: integer("FUN_REQUESTS_PER_MINUTE", 20, 120),
-    llmRequests: integer("FUN_LLM_REQUESTS_PER_MINUTE", 4, 20),
-    dailyTokens: integer("FUN_DAILY_TOKEN_LIMIT", 50000, 1000000),
+    llmRequests: integer("FUN_LLM_REQUESTS_PER_MINUTE", 6, 20),
+    // Явный 0 снимает дневной лимит; пустая строка тоже даёт Number()=0, поэтому сравниваем текст.
+    dailyTokens: process.env.FUN_DAILY_TOKEN_LIMIT?.trim() === "0" ? Number.MAX_SAFE_INTEGER : integer("FUN_DAILY_TOKEN_LIMIT", 50000, 1000000),
     maxTokens: integer("FUN_MAX_TOKENS", 500, 2000),
     timeout: integer("FUN_LLM_TIMEOUT_MS", 30000, 60000)
   };

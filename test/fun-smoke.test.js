@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { Telegram } from "telegraf";
 import { loadPlugins } from "../src/fun/registry.js";
 import { createFunRuntime } from "../src/fun/runtime.js";
-import { FunService } from "../src/fun/service.js";
+import { FunService, limits } from "../src/fun/service.js";
 import { funChat } from "../src/fun/llm.js";
 import { dailyReward, levelForXp } from "../src/fun/rules.js";
 import { calculate } from "../src/tools.js";
@@ -64,6 +64,16 @@ test("daily reducer uses Kyiv calendar dates including DST and missed days", () 
   assert.equal(dailyReward(profile, new Date("2026-10-27T12:00:00Z")).streak, 1);
   assert.equal(dailyReward({ ...profile, streak: 50 }, new Date("2026-10-25T12:00:00Z")).coins, 50);
   assert.equal(levelForXp(99), 1); assert.equal(levelForXp(100), 2); assert.equal(levelForXp(400), 3);
+});
+
+test("FUN_DAILY_TOKEN_LIMIT=0 removes the daily AI limit while empty keeps the default", t => {
+  t.after(() => delete process.env.FUN_DAILY_TOKEN_LIMIT);
+  assert.equal(limits().llmRequests, 6);
+  assert.equal(limits().dailyTokens, 50000);
+  process.env.FUN_DAILY_TOKEN_LIMIT = "";
+  assert.equal(limits().dailyTokens, 50000);
+  process.env.FUN_DAILY_TOKEN_LIMIT = "0";
+  assert.equal(limits().dailyTokens, Number.MAX_SAFE_INTEGER);
 });
 
 test("calculator parses arithmetic and rejects code without evaluating strings", () => {

@@ -767,8 +767,8 @@ XP меняет сервер, ledger допускает только добав�
 | `MODEL_FUN` | `google/gemini-2.5-flash-lite` |
 | `FUN_ADMIN_USER_IDS` | Пусто; `/admin` закрыт. Список Telegram user_id через запятую. |
 | `FUN_REQUESTS_PER_MINUTE` | 20 общих фан-запросов пользователя. |
-| `FUN_LLM_REQUESTS_PER_MINUTE` | 4 AI-беседы пользователя. |
-| `FUN_DAILY_TOKEN_LIMIT` | 50000 токенов, сутки UTC. |
+| `FUN_LLM_REQUESTS_PER_MINUTE` | 6 AI-бесед пользователя. |
+| `FUN_DAILY_TOKEN_LIMIT` | 50000 токенов, сутки UTC. `0` — без дневного лимита (учёт токенов и стоимости сохраняется). |
 | `FUN_MAX_TOKENS` | 500 токенов на ответ модели. |
 | `FUN_LLM_TIMEOUT_MS` | 30000 мс на вызов. |
 
