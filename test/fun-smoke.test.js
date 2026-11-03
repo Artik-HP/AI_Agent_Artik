@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { Telegram } from "telegraf";
 import { loadPlugins } from "../src/fun/registry.js";
 import { createFunRuntime } from "../src/fun/runtime.js";
+import { FunService } from "../src/fun/service.js";
 import { funChat } from "../src/fun/llm.js";
 import { dailyReward, levelForXp } from "../src/fun/rules.js";
 import { calculate } from "../src/tools.js";
@@ -190,6 +191,20 @@ test("group prompts never load private memories and provider errors have a comma
   assert.match(answer, /\/fun/);
   assert.ok(!answer.includes("sensitive"));
   assert.ok(service.calls.some(c => c[0] === "settle" && c[3] === true));
+});
+
+test("missing fun schema does not block work mode in private chat", async () => {
+  const missing = Object.assign(new Error('relation "fun_profiles" does not exist'), { code: "42P01" });
+  const service = new FunService({ configured: () => true, query: async () => { throw missing; } });
+  assert.equal(await service.mode("111"), "work");
+  const replies = [];
+  const runtime = createFunRuntime({ service, plugins: Promise.resolve(registry) });
+  const ctx = {
+    from: { id: 111, first_name: "Тест" }, chat: { id: 111, type: "private" }, botInfo: { id: 123, username: "test_bot" },
+    update: { update_id: 1 }, message: { text: "Агент: architect" }, state: {}, reply: async text => { replies.push(text); }
+  };
+  assert.equal(await runtime.handle(ctx, async () => true), false);
+  assert.deepEqual(replies, []);
 });
 
 test("Telegram dispatcher isolates modes groups callbacks voice and the existing Excel pipeline", async t => {

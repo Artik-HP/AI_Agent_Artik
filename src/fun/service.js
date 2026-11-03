@@ -3,7 +3,9 @@ import { dbQuery, dbTransaction, isDatabaseConfigured } from "../database.js";
 import { emitEvent } from "./events.js";
 import { calendarDay, dailyReward } from "./rules.js";
 import { FunError, unavailable } from "./errors.js";
+import { logError } from "../utils/logger.js";
 
+let missingSchemaLogged = false;
 const profileSql = "SELECT p.*, to_char(last_daily_date,'YYYY-MM-DD') AS last_daily_date FROM fun_profiles p WHERE user_id=$1";
 const numericProfile = row => row && ({ ...row, coins: Number(row.coins), xp: Number(row.xp) });
 
@@ -51,8 +53,17 @@ export class FunService {
 
   async mode(userId) {
     if (!this.configured()) return "work";
-    const row = (await this.query("SELECT mode FROM fun_profiles WHERE user_id=$1", [userId])).rows[0];
-    return row?.mode || "work";
+    try {
+      const row = (await this.query("SELECT mode FROM fun_profiles WHERE user_id=$1", [userId])).rows[0];
+      return row?.mode || "work";
+    } catch (error) {
+      // Без схемы фан-режима (не выполнен npm run migrate) пользователь не может быть в фане — рабочий режим не блокируем.
+      // Сбои соединения пробрасываем: по ним нельзя понять, в каком режиме пользователь.
+      if (error?.code !== "42P01") throw error;
+      if (!missingSchemaLogged) logError("Таблицы фан-режима не найдены, выполни npm run migrate:", error);
+      missingSchemaLogged = true;
+      return "work";
+    }
   }
 
   async setMode(ctx, mode) {
