@@ -7,6 +7,18 @@ let db = null;
 /** @type {Promise<boolean> | null} */
 let initPromise = null;
 
+/** Повторяем только получение соединения и чтение; неопределённые записи не повторяем. */
+async function retryConnection(run) {
+    for (let attempt = 0; ; attempt++) {
+        try { return await run(); }
+        catch (error) {
+            const transient = ["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "08001", "08006", "57P03"].includes(error.code) || /connection timeout|timeout exceeded when trying to connect/i.test(error.message);
+            if (!transient || attempt >= 2) throw error;
+            await new Promise(resolve => setTimeout(resolve, 250 * 2 ** attempt));
+        }
+    }
+}
+
 export function isDatabaseConfigured() {
     return Boolean(process.env.DATABASE_URL?.trim());
 }
@@ -174,7 +186,8 @@ export function getDatabaseConfig() {
  * @param {Array<any>} params
  */
 export async function dbQuery(sql, params = []) {
-    return getDatabasePool().query(sql, params);
+    const run = () => getDatabasePool().query(sql, params);
+    return /^\s*SELECT\b/i.test(sql) ? retryConnection(run) : run();
 }
 
 /**
@@ -184,7 +197,7 @@ export async function dbQuery(sql, params = []) {
  * @returns {Promise<T>}
  */
 export async function dbTransaction(run) {
-    const client = await getDatabasePool().connect();
+    const client = await retryConnection(() => getDatabasePool().connect());
     let releaseError;
     try {
         await client.query("BEGIN");
@@ -220,82 +233,12 @@ export async function initDatabase() {
         try {
             const pool = getDatabasePool();
 
-            await pool.query("SELECT NOW();");
+            await retryConnection(() => pool.query("SELECT NOW();"));
 
             logInfo("✅ PostgreSQL подключён.");
 
-            await pool.query(`
-                CREATE TABLE IF NOT EXISTS memories (
-                id SERIAL PRIMARY KEY,
-                chat_id TEXT NOT NULL,
-                content TEXT NOT NULL,
-                importance INTEGER DEFAULT 1,
-                created_at TIMESTAMPTZ DEFAULT NOW()
-            );
-            `);
-
-            await pool.query(`
-                ALTER TABLE memories
-                ADD COLUMN IF NOT EXISTS importance INTEGER DEFAULT 1;
-            `);
-
-            await pool.query(`
-                ALTER TABLE memories
-                ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
-            `);
-
-            await pool.query(`
-                CREATE INDEX IF NOT EXISTS memories_chat_created_idx
-                ON memories (chat_id, created_at, id);
-            `);
-
-            await pool.query(`
-                CREATE TABLE IF NOT EXISTS projects (
-                id SERIAL PRIMARY KEY,
-                chat_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                stack TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'новый',
-                tasks JSONB NOT NULL DEFAULT '[]',
-                created_at TIMESTAMPTZ DEFAULT NOW(),
-                updated_at TIMESTAMPTZ DEFAULT NOW()
-            );
-            `);
-
-            await pool.query(`
-                CREATE INDEX IF NOT EXISTS projects_chat_idx
-                ON projects (chat_id, name);
-            `);
-
-            await pool.query(`
-                CREATE TABLE IF NOT EXISTS bot_users (
-                telegram_id BIGINT PRIMARY KEY,
-                username TEXT,
-                role TEXT NOT NULL DEFAULT 'user',
-                is_active BOOLEAN NOT NULL DEFAULT true,
-                created_at TIMESTAMPTZ DEFAULT NOW()
-            );
-            `);
-
-            await pool.query(`
-                DO $$
-                BEGIN
-                    IF to_regclass('public.memory') IS NOT NULL THEN
-                        INSERT INTO memories (chat_id, content, created_at)
-                        SELECT old_memory.chat_id,
-                               old_memory.content,
-                               old_memory.created_at
-                        FROM memory AS old_memory
-                        WHERE NOT EXISTS (
-                            SELECT 1
-                            FROM memories
-                            WHERE memories.chat_id = old_memory.chat_id
-                              AND memories.content = old_memory.content
-                              AND memories.created_at = old_memory.created_at
-                        );
-                    END IF;
-                END $$;
-            `);
+            // Изменения схемы выполняет npm run migrate до запуска приложения.
+            await pool.query("SELECT 1 FROM memories, projects, bot_users LIMIT 0");
 
             logInfo("✅ Таблицы готовы.");
 

@@ -19,14 +19,13 @@ import { sanitizeFileName } from "./utils/fileNames.js";
 import { logError, logInfo } from "./utils/logger.js";
 import { describeRunningCode } from "./version.js";
 import { TABLE_ACTIONS } from "./tools/excel/operationCatalog.js";
+import { createFunRuntime, funBotCommands } from "./fun/runtime.js";
 
 const agents = new Map();
 
 /**
- * Пустой/незаданный список = бот отвечает всем, как и раньше — поведение по
- * умолчанию не меняется. Заданный — отказ для остальных chatId ещё до входа
- * в любой обработчик, тем же middleware для текста, voice, документов и
- * кнопок сразу.
+ * Статический список пользователей с рабочим доступом. Остальным нужна
+ * регистрация; фан-режим имеет собственную границу доступа.
  * @param {string|undefined} raw
  * @returns {Set<string>|null}
  */
@@ -45,8 +44,7 @@ const ALLOWED_CHAT_IDS = parseAllowedChatIds(process.env.ALLOWED_CHAT_IDS);
  * Код регистрации из .env. Если задан, бот закрыт по умолчанию: доступ есть
  * только у ALLOWED_CHAT_IDS (статический список) и у тех, кто прислал верный
  * код через /start (динамический список в bot_users, см. botUsers.js). Если
- * не задан — регистрация выключена, доступ решает только ALLOWED_CHAT_IDS
- * (пусто = отвечает всем, как и было раньше).
+ * не задан — новые регистрации закрыты; существующий доступ сохраняется.
  */
 const REGISTRATION_CODE = String(process.env.REGISTRATION_CODE || "").trim() || null;
 
@@ -55,27 +53,12 @@ const REGISTRATION_CODE = String(process.env.REGISTRATION_CODE || "").trim() || 
  * @returns {Promise<boolean>}
  */
 async function isChatAllowed(chatId) {
-  if (!REGISTRATION_CODE) {
-    return !ALLOWED_CHAT_IDS || ALLOWED_CHAT_IDS.has(String(chatId));
-  }
 
   if (ALLOWED_CHAT_IDS && ALLOWED_CHAT_IDS.has(String(chatId))) {
     return true;
   }
 
   return await isRegistered(chatId);
-}
-
-/**
- * /start пропускаем мимо проверки доступа всегда: иначе незарегистрированный
- * человек не смог бы дойти до обработчика, который проверяет код.
- * @param {import("telegraf").Context} ctx
- * @returns {boolean}
- */
-function isStartCommand(ctx) {
-  const text = ctx.message && "text" in ctx.message ? ctx.message.text : undefined;
-
-  return typeof text === "string" && /^\/start(?:@\S+)?(?:\s|$)/i.test(text.trim());
 }
 
 const GUIDE_FILE_PATH = process.env.GUIDE_FILE_PATH || (
@@ -310,7 +293,8 @@ const MAIN_KEYBOARD = Markup.keyboard([
   ],
   [
     "Команды",
-    "🖥 Веб-версия"
+    "🖥 Веб-версия",
+    "🎮 Фан"
   ]
 ]).resize();
 
@@ -990,11 +974,15 @@ async function handleTelegramError(ctx, error) {
  */
 async function registerBotCommands(bot) {
   try {
-    await bot.telegram.setMyCommands(BOT_COMMANDS);
+    const funCommands = await funBotCommands();
+    const commands = [...BOT_COMMANDS, ...funCommands];
+    await bot.telegram.setMyCommands(funCommands);
+    await bot.telegram.setMyCommands(commands, { scope: { type: "all_private_chats" } });
+    await bot.telegram.setMyCommands(funCommands.filter(command => command.command !== "work"), { scope: { type: "all_group_chats" } });
 
     logInfo(
       "Меню команд зарегистрировано:",
-      BOT_COMMANDS.length
+      commands.length
     );
   } catch (error) {
     const message =
@@ -1025,7 +1013,7 @@ const WELCOME_MESSAGE = [
   "/commands — полный список команд"
 ].join("\n");
 
-export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
+export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN, { funRuntime = createFunRuntime() } = {}) {
 
   if (!token) {
     throw new Error(
@@ -1035,37 +1023,11 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
 
   const bot = new Telegraf(token);
 
-  // ALLOWED_CHAT_IDS без REGISTRATION_CODE — старое поведение: пусто =
-  // middleware вообще не регистрируем, отвечаем всем. Как только задан
-  // REGISTRATION_CODE, бот закрыт по умолчанию, и проверка нужна всегда —
-  // поэтому middleware регистрируем без условия на ALLOWED_CHAT_IDS.
-  if (ALLOWED_CHAT_IDS || REGISTRATION_CODE) {
-    bot.use(async (ctx, next) => {
-      if (isStartCommand(ctx)) {
-        return next();
-      }
-
-      let allowed;
-
-      try {
-        allowed = await isChatAllowed(ctx.chat?.id);
-      } catch (error) {
-        logError(`Ошибка проверки доступа для chatId ${ctx.chat?.id}:`, error);
-        return;
-      }
-
-      if (allowed) {
-        return next();
-      }
-
-      logInfo(`Отклонён незарегистрированный chatId: ${ctx.chat?.id}`);
-      await ctx.reply(
-        REGISTRATION_CODE
-          ? "Этот бот приватный. Напиши: /start код-регистрации."
-          : "Этот бот приватный и не отвечает посторонним."
-      ).catch(() => {});
-    });
-  }
+  // Общая граница режимов и доступа проверяет также голос, документы и старые кнопки.
+  bot.use(async (ctx, next) => {
+    if (await funRuntime.handle(ctx, isChatAllowed)) return;
+    return next();
+  });
 
   bot.start(async ctx => {
     const chatId = ctx.chat?.id;
@@ -1079,7 +1041,7 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
       }
 
       if (!REGISTRATION_CODE) {
-        return await ctx.reply("Этот бот приватный и не отвечает посторонним.");
+        return await ctx.reply("Рабочий доступ не настроен. Обратись к администратору или открой /fun.");
       }
 
       const text = "text" in ctx.message ? ctx.message.text : "";
@@ -1112,6 +1074,7 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
   bot.on("voice", handleSpeechMessage);
   bot.on("audio", handleSpeechMessage);
   bot.on("document", handleDocumentMessage);
+  bot.on("callback_query", ctx => ctx.answerCbQuery("Кнопка устарела. Открой меню заново."));
 
   // Последний рубеж: всё, что просочилось мимо try/catch обработчиков.
   // Без него Telegraf пробрасывает ошибку дальше, она становится

@@ -141,3 +141,22 @@ export async function askModelForImage(messages, selectedModel) {
 
   return message;
 }
+
+/** Отдельный ограниченный контракт для фан-режима; рабочие вызовы не меняются. */
+export async function askModelWithTools({ messages, model, tools, maxTokens, timeout }) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) throw new Error("OPENROUTER_API_KEY не настроен");
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST", signal: AbortSignal.timeout(timeout),
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model, messages, max_tokens: maxTokens, ...(tools.length ? { tools, tool_choice: "auto" } : {}) })
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.error) {
+    const error = new Error("Ошибка провайдера фан-режима");
+    error.toolsUnsupported = [400, 404, 422].includes(response.status) && /tool|function|parameter/i.test(data?.error?.message || "");
+    throw error;
+  }
+  if (!data?.choices?.[0]?.message) throw new Error("Провайдер не вернул сообщение");
+  return { message: data.choices[0].message, usage: data.usage };
+}
