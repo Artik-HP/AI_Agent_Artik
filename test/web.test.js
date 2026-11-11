@@ -11,6 +11,52 @@ process.env.WEB_APP_USERNAME = "test-user";
 const { createWebApp } = await import("../src/web.js");
 const { discoverChatFiles } = await import("../src/tools/excel/shared.js");
 
+test("browser login protects the app and rejects forged sessions", async t => {
+  const server = createWebApp().listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const request = (pathname, options) => fetch(base + pathname, { redirect: "manual", ...options });
+  const login = (password, headers) => request("/login", {
+    method: "POST",
+    headers,
+    body: new URLSearchParams({ username: "test-user", password })
+  });
+
+  const redirect = await request("/", { headers: { Accept: "text/html" } });
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get("location"), "/login");
+  const form = await request("/login");
+  assert.equal(form.headers.get("cache-control"), "no-store");
+  assert.match(await form.text(), /<form method="post" action="\/login">/);
+  assert.equal((await request("/api/quick-actions")).status, 401);
+  assert.equal((await request("/files/example.xlsx")).status, 401);
+
+  const denied = await login("wrong");
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get("set-cookie"), null);
+  const accepted = await login("test-password", { "X-Forwarded-Proto": "https" });
+  assert.equal(accepted.status, 303);
+  assert.equal(accepted.headers.get("location"), "/");
+  const authCookie = accepted.headers.get("set-cookie");
+  assert.match(authCookie, /^artik_auth=/);
+  assert.match(authCookie, /; HttpOnly\b/);
+  assert.match(authCookie, /; Secure\b/);
+  assert.match(authCookie, /; SameSite=Lax\b/);
+  const cookie = authCookie.split(";")[0];
+  assert.equal((await request("/", { headers: { Cookie: cookie } })).status, 200);
+  assert.equal((await request("/api/quick-actions", { headers: { Cookie: cookie } })).status, 200);
+  const forged = cookie.replace(/\d+\./, `${Math.floor(Date.now() / 1000) + 60}.`);
+  assert.equal((await request("/api/quick-actions", { headers: { Cookie: forged } })).status, 401);
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    assert.equal((await login("wrong")).status, 401);
+  }
+  const limited = await login("wrong");
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get("retry-after")) > 0);
+});
+
 test("HTTP upload chat reports images and session isolation work on a separate DATA_DIR", async t => {
   const server = createWebApp().listen(0, "127.0.0.1");
   await new Promise(resolve => server.once("listening", resolve));
