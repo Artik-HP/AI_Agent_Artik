@@ -131,6 +131,38 @@ test("Telegram refuses work and registration in groups and returns a transfer wo
   assert.match(calls.findLast(call => call.method === "sendDocument").payload.document.filename, /\.xlsx$/);
 });
 
+test("old Telegram keyboards are replaced or removed without calling the model", async t => {
+  await registerUser(782, "test");
+  const calls = [];
+  t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
+    calls.push({ method, payload });
+    return { message_id: calls.length, chat: { id: payload.chat_id } };
+  });
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("Legacy buttons must not call the model"));
+  const bot = createTelegramBot("123:test");
+  bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+  let seq = 35000;
+  const message = (id, text) => bot.handleUpdate({ update_id: ++seq, message: {
+    message_id: seq, date: 1791586800, from: { id, is_bot: false, first_name: "Test" }, chat: { id, type: "private" }, text
+  } });
+  for (const text of ["🎮 Фан", "/fun@test_bot", "/daily"]) {
+    await message(782, text);
+    assert.match(calls.at(-1).payload.text, /Фан-режим отключён/);
+    assert.ok(calls.at(-1).payload.reply_markup.keyboard.flat().includes("📊 Перенос Excel"));
+    assert.ok(!calls.at(-1).payload.reply_markup.keyboard.flat().includes("🎮 Фан"));
+  }
+  await message(783, "🎮 Фан");
+  assert.equal(calls.at(-1).payload.reply_markup.remove_keyboard, true);
+  await bot.handleUpdate({ update_id: ++seq, callback_query: {
+    id: String(seq), from: { id: 782, is_bot: false, first_name: "Test" }, chat_instance: "test", data: "f:legacy",
+    message: { message_id: 1, date: 1791586800, chat: { id: 782, type: "private" }, text: "old menu" }
+  } });
+  assert.ok(calls.some(call => call.method === "answerCallbackQuery"));
+  assert.deepEqual(calls.findLast(call => call.method === "editMessageReplyMarkup").payload.reply_markup.inline_keyboard, []);
+  assert.ok(calls.at(-1).payload.reply_markup.keyboard.flat().includes("📊 Перенос Excel"));
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test("Telegram previews the next page of an uploaded table without a model request", async t => {
   await registerUser(779, "test");
   const replies = [];

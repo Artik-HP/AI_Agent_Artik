@@ -339,6 +339,9 @@ const BUTTON_COMMANDS = new Map([
   ["🖥 Веб-версия", "/webapp"]
 ]);
 
+const RETIRED_KEYBOARD_LABEL = /^(?:🎮\s*)?фан(?:[- ]режим)?$/iu;
+const RETIRED_MODE_COMMAND = /^\/(?:fun|work|me|daily|top|achievements|persona|hero|admin)(?:\s|$)/i;
+
 /**
  * Публичный адрес веб-интерфейса для кнопки в Telegram. `WEB_APP_URL` —
  * явная настройка; `RENDER_EXTERNAL_URL` Render подставляет сам для любого
@@ -650,9 +653,7 @@ async function handleTextMessage(ctx) {
       }
 
       const guideText = await fs.promises.readFile(GUIDE_FILE_PATH, "utf8");
-      for (const chunk of splitMessage(guideText.trim() || "Файл справки пуст.", 3900)) {
-        await ctx.reply(chunk);
-      }
+      await replyInParts(ctx, guideText.trim() || "Файл справки пуст.");
       return;
     }
 
@@ -1072,16 +1073,28 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
     const raw = ctx.message?.text?.trim() ?? "";
     const addressed = raw.match(/^\/[\p{L}\p{N}_-]+@([A-Za-z0-9_]+)(?=\s|$)/u)?.[1];
     if (addressed && addressed.toLowerCase() !== ctx.me.toLowerCase()) return;
-    const start = /^\/start(?:\s|$)/i.test(normalizeTelegramText(raw));
+    const text = normalizeTelegramText(raw);
+    const start = /^\/start(?:\s|$)/i.test(text);
     if (ctx.chat.type !== "private") {
       if (ctx.callbackQuery) await ctx.answerCbQuery("Рабочие команды доступны в личке.");
       else if (start) await ctx.reply("Открой личный чат с ботом и отправь /start.");
       return;
     }
     try {
-      if (start || await isChatAllowed(ctx.chat.id)) return await next();
+      if (start) return await next();
+      const allowed = await isChatAllowed(ctx.chat.id);
+      const retiredCallback = ctx.callbackQuery && "data" in ctx.callbackQuery && ctx.callbackQuery.data.startsWith("f:");
+      if (retiredCallback || RETIRED_KEYBOARD_LABEL.test(text) || RETIRED_MODE_COMMAND.test(text)) {
+        if (retiredCallback) {
+          await ctx.answerCbQuery().catch(() => {});
+          await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
+        }
+        if (allowed) return await ctx.reply("Фан-режим отключён. Для Excel выбери «Перенос Excel» или отправь /excel.", MAIN_KEYBOARD);
+        return await ctx.reply("Фан-режим отключён. Для рабочего доступа отправь /start.", Markup.removeKeyboard());
+      }
+      if (allowed) return await next();
       if (ctx.callbackQuery) return await ctx.answerCbQuery("Сначала зарегистрируйся через /start.");
-      await ctx.reply("Этот бот приватный. Для доступа отправь /start код-регистрации.");
+      await ctx.reply("Этот бот приватный. Для доступа отправь /start код-регистрации.", Markup.removeKeyboard());
     } catch (error) {
       await handleTelegramError(ctx, error);
     }
