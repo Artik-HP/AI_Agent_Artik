@@ -18,14 +18,12 @@ import { dataPath, dataRoot } from "./utils/dataDir.js";
 import { sanitizeFileName } from "./utils/fileNames.js";
 import { logError, logInfo } from "./utils/logger.js";
 import { describeRunningCode } from "./version.js";
-import { TABLE_ACTIONS } from "./tools/excel/operationCatalog.js";
-import { createFunRuntime, funBotCommands } from "./fun/runtime.js";
+import { DRAFT_ACTION, MOVEMENT_ACTIONS, TABLE_ACTIONS, TRANSFER_ACTIONS } from "./tools/excel/operationCatalog.js";
 
 const agents = new Map();
 
 /**
- * Статический список пользователей с рабочим доступом. Остальным нужна
- * регистрация; фан-режим имеет собственную границу доступа.
+ * Статический список пользователей с рабочим доступом. Остальным нужна регистрация.
  * @param {string|undefined} raw
  * @returns {Set<string>|null}
  */
@@ -152,6 +150,9 @@ const EXCEL_PREFIX = "xl:";
  */
 export const EXCEL_ACTIONS = [
   ...TABLE_ACTIONS,
+  DRAFT_ACTION,
+  ...TRANSFER_ACTIONS,
+  ...MOVEMENT_ACTIONS,
   {
     id: "order",
     label: "📦 Заказ поставщику",
@@ -212,6 +213,23 @@ export const EXCEL_ACTIONS = [
     notice: "Смотрю листы..."
   },
   {
+    id: "columns",
+    label: "🔤 Колонки таблицы",
+    phrase: "/excel колонки",
+    notice: "Смотрю заголовки..."
+  },
+  {
+    id: "preview",
+    label: "👀 Просмотр строк",
+    phrase: "/excel просмотр",
+    notice: "Смотрю первые строки..."
+  },
+  {
+    id: "uploaded_files",
+    label: "📎 Загруженные таблицы",
+    phrase: "/excel файлы"
+  },
+  {
     id: "analytics",
     label: "📊 Аналитика",
     phrase: "Аналитика по excel-файлу.",
@@ -263,7 +281,7 @@ function excelKeyboard() {
   /** @type {ReturnType<typeof Markup.button.callback>[][]} */
   const rows = [];
 
-  for (const action of EXCEL_ACTIONS) {
+  for (const action of EXCEL_ACTIONS.filter(action => !/^(move_|plan_)/.test(action.id))) {
     const button = Markup.button.callback(
       action.label,
       EXCEL_PREFIX + action.id
@@ -278,7 +296,19 @@ function excelKeyboard() {
     rows.push([button]);
   }
 
-  return Markup.inlineKeyboard(rows);
+  return Markup.inlineKeyboard([
+    [Markup.button.callback("Перенос по складам и магазинам", EXCEL_PREFIX + "move_catalog")],
+    ...rows
+  ]);
+}
+
+async function replyTransferMenu(ctx) {
+  const buttons = TRANSFER_ACTIONS.map(action => [Markup.button.callback(action.label, EXCEL_PREFIX + action.id)]);
+  buttons.unshift(
+    [Markup.button.callback(DRAFT_ACTION.label, EXCEL_PREFIX + DRAFT_ACTION.id)],
+    [Markup.button.callback("Гибкий перенос", EXCEL_PREFIX + "table_transfer"), Markup.button.callback("Готовые планы", EXCEL_PREFIX + "plan_catalog")]
+  );
+  await ctx.reply("Выбери сценарий переноса. Примеры и все параметры доступны по команде /excel переносы.", Markup.inlineKeyboard(buttons));
 }
 
 const MAIN_KEYBOARD = Markup.keyboard([
@@ -294,7 +324,7 @@ const MAIN_KEYBOARD = Markup.keyboard([
   [
     "Команды",
     "🖥 Веб-версия",
-    "🎮 Фан"
+    "📊 Перенос Excel"
   ]
 ]).resize();
 
@@ -305,6 +335,7 @@ const BUTTON_COMMANDS = new Map([
   ["🌐 Веб-поиск", "/websearch"],
   ["Нарисовать картинку", "/draw"],
   ["Команды", "/commands"],
+  ["📊 Перенос Excel", "/transfers"],
   ["🖥 Веб-версия", "/webapp"]
 ]);
 
@@ -380,7 +411,9 @@ const BOT_COMMANDS = [
   { command: "agent", description: "Текущий режим агента или смена: /agent coder" },
   { command: "coder", description: "JavaScript-наставник" },
   { command: "architect", description: "Архитектор AI-агентов" },
-  { command: "excel", description: "Excel/CSV: поиск, аналитика, заказ поставщику" },
+  { command: "excel", description: "Excel/CSV: переносы, поиск, аналитика и закупки" },
+  { command: "transfers", description: "Открыть меню переноса между складами и магазинами" },
+  { command: "files", description: "Список таблиц, загруженных в этот чат" },
   { command: "draw", description: "Нарисовать картинку по описанию" },
   { command: "editimage", description: "Отредактировать последнюю картинку" },
   { command: "search", description: "Поиск в интернете" },
@@ -559,6 +592,10 @@ async function handleTextMessage(ctx) {
   const userText = normalizeTelegramText(rawText);
 
   try {
+    if (userText.trim().toLowerCase() === "/transfers") {
+      await replyTransferMenu(ctx);
+      return;
+    }
     const replyToPhoto = ctx.message && "reply_to_message" in ctx.message
       ? ctx.message.reply_to_message?.photo
       : undefined;
@@ -750,7 +787,7 @@ async function handleDocumentMessage(ctx) {
         `✅ Файл получил: ${projectPath}`,
         "",
         "Выбери, что с ним сделать — или напиши словами.",
-        "Файлы накапливаются: отчёты по разным точкам считаются вместе."
+        "Файлы накапливаются: отчёты по разным точкам считаются вместе. Список: /files."
       ].join("\n"),
       excelKeyboard()
     );
@@ -772,6 +809,16 @@ async function handleExcelAction(ctx) {
   const action = EXCEL_ACTIONS.find(item => item.id === id);
 
   try {
+    if (id === "move_catalog") {
+      await ctx.answerCbQuery();
+      await replyTransferMenu(ctx);
+      return;
+    }
+    if (id === "plan_catalog") {
+      await ctx.answerCbQuery();
+      await ctx.reply("Выбери, что сделать с готовым планом.", Markup.inlineKeyboard(MOVEMENT_ACTIONS.map(item => [Markup.button.callback(item.label, EXCEL_PREFIX + item.id)])));
+      return;
+    }
     if (!action) {
       await ctx.answerCbQuery("Такой кнопки больше нет — открой меню заново.");
 
@@ -974,15 +1021,15 @@ async function handleTelegramError(ctx, error) {
  */
 async function registerBotCommands(bot) {
   try {
-    const funCommands = await funBotCommands();
-    const commands = [...BOT_COMMANDS, ...funCommands];
-    await bot.telegram.setMyCommands(funCommands);
-    await bot.telegram.setMyCommands(commands, { scope: { type: "all_private_chats" } });
-    await bot.telegram.setMyCommands(funCommands.filter(command => command.command !== "work"), { scope: { type: "all_group_chats" } });
+    await Promise.all([
+      bot.telegram.deleteMyCommands(),
+      bot.telegram.deleteMyCommands({ scope: { type: "all_group_chats" } }),
+      bot.telegram.setMyCommands(BOT_COMMANDS, { scope: { type: "all_private_chats" } })
+    ]);
 
     logInfo(
       "Меню команд зарегистрировано:",
-      commands.length
+      BOT_COMMANDS.length
     );
   } catch (error) {
     const message =
@@ -996,24 +1043,20 @@ async function registerBotCommands(bot) {
 }
 
 const WELCOME_MESSAGE = [
-  "<b>Привет! Я AI Agent Artik 🤖</b>",
+  "<b>AI Agent Artik — рабочий ассистент</b>",
   "",
-  "Персональный AI-агент: обычный чат с памятью, Excel/CSV-аналитика, " +
-    "веб-поиск с разбором ответа и рисование/редактирование картинок — " +
-    "всё в одном Telegram-боте.",
+  "Загрузи Excel или CSV, чтобы подготовить перенос товаров, сверить выгрузки или рассчитать закупку.",
   "",
   "<b>Быстрый старт:</b>",
-  "🎨 «нарисуй дракона в горах» — сгенерирую картинку; ответь на неё " +
-    "текстом, чтобы поправить результат",
+  "📊 /transfers — сценарии переноса между складами и магазинами",
   "🌐 кнопка «Веб-поиск» ниже — поиск в интернете с разбором ответа",
-  "📊 пришли Excel/CSV-файл — открою меню отчётов и заказа поставщику",
   "🖥 кнопка «Веб-версия» ниже — тот же агент в браузере",
   "💬 всё остальное — обычный вопрос, отвечу как ассистент",
   "",
   "/commands — полный список команд"
 ].join("\n");
 
-export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN, { funRuntime = createFunRuntime() } = {}) {
+export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
 
   if (!token) {
     throw new Error(
@@ -1023,10 +1066,25 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN, { funR
 
   const bot = new Telegraf(token);
 
-  // Общая граница режимов и доступа проверяет также голос, документы и старые кнопки.
+  // Проверка до всех обработчиков, в том числе загрузок, аудио и старых кнопок.
   bot.use(async (ctx, next) => {
-    if (await funRuntime.handle(ctx, isChatAllowed)) return;
-    return next();
+    if (!ctx.from || ctx.from.is_bot || !ctx.chat) return;
+    const raw = ctx.message?.text?.trim() ?? "";
+    const addressed = raw.match(/^\/[\p{L}\p{N}_-]+@([A-Za-z0-9_]+)(?=\s|$)/u)?.[1];
+    if (addressed && addressed.toLowerCase() !== ctx.me.toLowerCase()) return;
+    const start = /^\/start(?:\s|$)/i.test(normalizeTelegramText(raw));
+    if (ctx.chat.type !== "private") {
+      if (ctx.callbackQuery) await ctx.answerCbQuery("Рабочие команды доступны в личке.");
+      else if (start) await ctx.reply("Открой личный чат с ботом и отправь /start.");
+      return;
+    }
+    try {
+      if (start || await isChatAllowed(ctx.chat.id)) return await next();
+      if (ctx.callbackQuery) return await ctx.answerCbQuery("Сначала зарегистрируйся через /start.");
+      await ctx.reply("Этот бот приватный. Для доступа отправь /start код-регистрации.");
+    } catch (error) {
+      await handleTelegramError(ctx, error);
+    }
   });
 
   bot.start(async ctx => {
@@ -1041,7 +1099,7 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN, { funR
       }
 
       if (!REGISTRATION_CODE) {
-        return await ctx.reply("Рабочий доступ не настроен. Обратись к администратору или открой /fun.");
+        return await ctx.reply("Доступ не настроен. Обратись к администратору.");
       }
 
       const text = "text" in ctx.message ? ctx.message.text : "";

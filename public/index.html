@@ -21,6 +21,7 @@
     <div class="intro-actions">
       <button type="button" id="heroUploadButton" class="button button-primary"><img class="icon" src="/assets/icons/upload.svg" alt="">Загрузить таблицу</button>
       <button type="button" id="heroCatalogButton" class="button button-secondary"><img class="icon" src="/assets/icons/layout-grid.svg" alt="">Выбрать функцию</button>
+      <button type="button" id="draftTransferButton" class="button button-secondary"><img class="icon" src="/assets/icons/message-square.svg" alt="">Описать перенос</button>
     </div>
     <p class="format-note">Excel и CSV <span>·</span> .xlsx, .xls, .csv <span>·</span> до 15 МБ</p>
   </section>
@@ -38,7 +39,7 @@
     </div>
     <form id="composer" class="composer">
       <div class="composer-input">
-        <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
+        <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple hidden>
         <button type="button" id="attachButton" class="icon-btn" title="Прикрепить Excel/CSV" aria-label="Прикрепить файл"><img class="icon" src="/assets/icons/paperclip.svg" alt=""></button>
         <textarea id="messageInput" placeholder="Что нужно сделать?" aria-label="Сообщение агенту" rows="1"></textarea>
         <button type="submit" id="sendButton" class="button button-primary send-btn" aria-label="Отправить"><span>Отправить</span><img class="icon" src="/assets/icons/arrow-up.svg" alt=""></button>
@@ -52,6 +53,8 @@
       <label class="search-field" for="excelSearch"><img class="icon" src="/assets/icons/search.svg" alt=""><span class="sr-only">Найти функцию</span><input id="excelSearch" type="search" placeholder="Найти функцию: перенос, сводная, дубли…" aria-controls="excelFunctions"></label>
       <div id="categoryFilters" class="category-filters" role="group" aria-label="Категории функций">
         <button type="button" class="category-btn active" data-category="all" aria-pressed="true">Все функции</button>
+        <button type="button" class="category-btn" data-category="transfers" aria-pressed="false">Перенос товаров</button>
+        <button type="button" class="category-btn" data-category="plans" aria-pressed="false">Готовые планы</button>
         <button type="button" class="category-btn" data-category="analytics" aria-pressed="false">Аналитика</button>
         <button type="button" class="category-btn" data-category="clean" aria-pressed="false">Очистка</button>
         <button type="button" class="category-btn" data-category="structure" aria-pressed="false">Структура</button>

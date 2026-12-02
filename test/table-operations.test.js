@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import xlsx from "xlsx";
 import { applyTableStep, runTableOperation, hasTableOperation } from "../src/tools/excel/tableOperations.js";
-import { TABLE_ACTIONS } from "../src/tools/excel/operationCatalog.js";
+import { MOVEMENT_ACTIONS, TABLE_ACTIONS, TRANSFER_ACTIONS } from "../src/tools/excel/operationCatalog.js";
 import { runExcelTool } from "../src/tools/excel/excelTool.js";
 import { getDocumentReply } from "../src/utils/replyFiles.js";
 import Agent, { shouldUseExcelTool } from "../src/agent.js";
@@ -37,6 +37,23 @@ const resultRows = reply => {
   const book = xlsx.readFile(document.filePath);
   return xlsx.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { defval: "" });
 };
+
+test("column preview uses the chosen workbook, sheet and header without writing", async () => {
+  const file = fixture("проанализируй проект");
+  const book = xlsx.readFile(file);
+  xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([
+    ["Отчёт"], [], ["Код товара", "Цена"], ["0001", 5]
+  ]), "Другой лист");
+  xlsx.writeFile(book, file);
+  const before = fs.readFileSync(file);
+  const agent = new Agent();
+  assert.ok((await agent.process("/files")).includes(file));
+  const preview = await agent.process(`/excel колонки sheet="Другой лист" header=3 "${file}"`);
+  assert.match(preview, /Другой лист"\. Строка заголовков: 3\. Колонок: 2\.\n1\. "Код товара"\n2\. "Цена"/);
+  assert.equal(getDocumentReply(preview), null);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.match(await agent.process('/excel колонки "data/не существует.xlsx"'), /Файл не найден/);
+});
 
 test("filter handles numbers, zero, blank, text and AND/OR without ignoring invalid conditions", () => {
   assert.equal(apply({ op: "filter", column: "Остаток", operator: ">", value: 3 }).rows.length, 2);
@@ -124,6 +141,187 @@ test("flexible transfer respects stock reserve shared SKU cap recipients and con
   const shared = applyTableStep(several, { ...step, from: "Т1,Т2", to: "Т3", qty: 12 });
   assert.equal(shared.rows.filter(row => row.Артикул === "0001").reduce((sum, row) => sum + row.Количество, 0), 12);
   assert.equal(table.rows[0].Остаток, 10);
+});
+
+const movementHeaders = ["Артикул", "Магазин", "Остаток", "Резерв", "Норма", "Продажи", "Категория", "Годен до"];
+const transferTable = {
+  headers: movementHeaders,
+  rows: [
+    ["0001", "Т1", 12, 3, 8, 0, "Уходовая  косметика", "2027-01-31"],
+    ["0001", "Т5", 10, 3, 8, 1, "Уходовая  косметика", "01.02.2027"],
+    ["0001", "Т2", 0, 0, 7, 9, "Уходовая  косметика", ""],
+    ["0001", "Т3", "", 0, 9, 3, "Уходовая  косметика", ""],
+    ["0002", "Т1", 14, 4, 8, "", "Гигиена", "2027-02-01"],
+    ["0002", "Т3", 1, 0, 6, 12, "Гигиена", ""],
+    ["0003", "Т1", 16, 4, 8, 0, "Уходовая косметика", "2027-01-10"],
+    ["0003", "Т2", 2, 0, 6, 4, "Уходовая косметика", ""]
+  ].map(row => Object.fromEntries(row.map((item, i) => [movementHeaders[i], item])))
+};
+const movement = rows => rows.map(row => [row.Артикул, row["Со склада"], row["На склад"], row.Количество]);
+const stockPlan = { op: "transfer", from: "Т1,Т5", to: "Т2,Т3", include: "0001" };
+
+test("reserved stock and receiver capacity are accounted for cumulatively across donors", () => {
+  const plan = { ...stockPlan, reservecolumn: "Резерв", targetcolumn: "Норма", target: 8, qty: 14, min: 2, lot: 2, routecap: 6, details: "yes" };
+  const result = applyTableStep(transferTable, plan);
+  assert.deepEqual(movement(result.rows), [
+    ["0001", "Т1", "Т2", 4], ["0001", "Т1", "Т3", 4],
+    ["0001", "Т5", "Т2", 2], ["0001", "Т5", "Т3", 4]
+  ]);
+  assert.deepEqual(result.rows.map(row => row["Остаток получателя после"]), [4, 4, 6, 8]);
+  assert.deepEqual(result.rows.map(row => row["Остаток отправителя после"]), [8, 4, 8, 4]);
+  assert.deepEqual(result.rows.map(row => row["Норма получателя"]), [7, 8, 7, 8]);
+  assert.deepEqual(movement(applyTableStep(transferTable, { ...stockPlan, strategy: "largest", targetcolumn: "Норма", qty: 4 }).rows), [["0001", "Т1", "Т3", 4]]);
+  assert.deepEqual(movement(applyTableStep(transferTable, { ...stockPlan, by: "Продажи", order: "asc", sourceby: "Продажи", qty: 4 }).rows), [["0001", "Т5", "Т3", 4]]);
+  assert.deepEqual(movement(applyTableStep(transferTable, { ...stockPlan, target: 6, lot: 3, min: 5, qty: 9 }).rows), [["0001", "Т1", "Т2", 6]]);
+  assert.throws(() => applyTableStep(transferTable, { ...stockPlan, recipient: "missing", by: "Продажи" }), /отсутствующей строки/);
+  assert.throws(() => applyTableStep(transferTable, { ...stockPlan, include: " , " }), /непустой список/);
+});
+
+test("conditions distinguish zero, blank and missing stock and combine independent sides", async () => {
+  const file = fixture("условия  переноса", transferTable), original = fs.readFileSync(file);
+  const run = (command, args = "") => runExcelTool(request(`/excel перенос ${command} from="Т1" to="Т2,Т3" target=3 ${args} "${file}"`));
+  assert.deepEqual(movement(resultRows(await run("в пустые"))), [["0001", "Т1", "Т3", 3]]);
+  assert.deepEqual(movement(resultRows(await run("в нулевые"))), [["0001", "Т1", "Т2", 3]]);
+  assert.deepEqual(movement(resultRows(await run("в отсутствующие"))), [["0002", "Т1", "Т2", 3], ["0003", "Т1", "Т3", 3]]);
+  assert.deepEqual(movement(resultRows(await run("в пустые и нулевые"))), [["0001", "Т1", "Т2", 3], ["0001", "Т1", "Т3", 3]]);
+  const where = [
+    { column: "Остаток", operator: "col>", value: "Норма" },
+    { logic: "or", conditions: [{ column: "Категория", operator: "=", value: "Уходовая  косметика" }, { column: "Продажи", operator: "num=", value: 1 }] }
+  ];
+  const answer = await runExcelTool(request(`/excel гибкий перенос from="Т1,Т5" to="Т2,Т3" target=3 where='${JSON.stringify(where)}' receivecolumn="Продажи" receiveop=between receivevalue="5,10" "${file}"`));
+  assert.deepEqual(movement(resultRows(answer)), [["0001", "Т1", "Т2", 3]]);
+  assert.deepEqual(fs.readFileSync(file), original);
+});
+
+test("transfer keeps condition values that look like paths and preserves apostrophes", async () => {
+  const source = structuredClone(transferTable);
+  source.rows[0].Категория = "П'ятниця.xlsx";
+  const file = fixture("имя data=plan", source);
+  const query = '/excel гибкий перенос from=Т1 to=Т2 sourcecolumn="Категория" sourcevalue="П\'ятниця.xlsx" qty=1';
+  assert.deepEqual(movement(resultRows(await runExcelTool(request(`${query} "${file}"`)))), [["0001", "Т1", "Т2", 1]]);
+  const where = JSON.stringify([{ column: "Категория", operator: "=", value: source.rows[0].Категория }]).replace("'", "\\'");
+  const json = `/excel гибкий перенос from=Т1 to=Т2 where='${where}' qty=1 "${file}"`;
+  assert.deepEqual(movement(resultRows(await runExcelTool(request(json)))), [["0001", "Т1", "Т2", 1]]);
+});
+
+test("all 27 transfer examples open workbooks, including multiple files and sheet layouts", async () => {
+  const file = fixture("все сценарии", transferTable);
+  const sender = fixture("склад", { ...transferTable, rows: transferTable.rows.filter(row => row.Магазин === "Т1") });
+  const recipient = "data/приём.csv";
+  fs.writeFileSync(recipient, [transferTable.headers, ...transferTable.rows.filter(row => row.Магазин !== "Т1").map(row => transferTable.headers.map(key => row[key]))].map(row => row.join(";")).join("\n"), "utf8");
+  const sheetFile = "data/два листа.xlsx", book = xlsx.utils.book_new();
+  for (const [name, rows, title] of [
+    ["Отправители", transferTable.rows.filter(row => row.Магазин === "Т1"), []],
+    ["Получатели", transferTable.rows.filter(row => row.Магазин !== "Т1"), [["Отчёт о запасах"], []]]
+  ]) {
+    xlsx.utils.book_append_sheet(book, xlsx.utils.aoa_to_sheet([...title, transferTable.headers, ...rows.map(row => transferTable.headers.map(key => row[key]))]), name);
+  }
+  xlsx.writeFile(book, sheetFile);
+  const original = [file, sender, recipient, sheetFile].map(name => fs.readFileSync(name));
+  assert.equal(TRANSFER_ACTIONS.length, 27);
+  for (const action of TRANSFER_ACTIONS) {
+    assert.ok(hasTableOperation(action.example), action.example);
+    assert.ok(EXCEL_ACTIONS.some(item => item.id === action.id), action.id);
+    let query = `${action.example} "${file}"`;
+    if (action.id === "move_files") query = action.example.replace('"data/отправители.xlsx" "data/получатели.csv"', `"${sender}" "${recipient}"`);
+    if (action.id === "move_sheets") query = `${action.example} toheader=3 "${sheetFile}"`;
+    const rows = resultRows(await runExcelTool(request(query)));
+    assert.ok(rows.length, action.example);
+  }
+  assert.deepEqual([file, sender, recipient, sheetFile].map(name => fs.readFileSync(name)), original);
+  assert.match(await runExcelTool(request("/excel переносы")), /перенос по двум условиям/);
+});
+
+test("date conditions accept Excel date serials in both epochs and reject impossible dates", async () => {
+  for (const date1904 of [false, true]) {
+    const file = `data/эпоха-${date1904}.xlsx`, book = xlsx.utils.book_new();
+    book.Workbook = { WBProps: { date1904 } };
+    const date = Date.UTC(2027, 0, 31);
+    const serial = (date - Date.UTC(date1904 ? 1904 : 1899, date1904 ? 0 : 11, date1904 ? 1 : 30)) / 86400000;
+    const sheet = xlsx.utils.aoa_to_sheet([
+      ["Артикул", "Магазин", "Остаток", "Годен до"], ["0001", "Т1", 8, serial], ["0001", "Т2", 0], ["0002", "Т1", 8, serial + 1]
+    ]);
+    sheet.D2.z = "dd.mm.yyyy";
+    sheet.D4.z = "dd.mm.yyyy";
+    xlsx.utils.book_append_sheet(book, sheet, "Товары");
+    xlsx.writeFile(book, file);
+    const command = '/excel перенос по сроку from="Т1" to="Т2" sourcecolumn="Годен до"';
+    const valid = await runExcelTool(request(`${command} sourcevalue=31.01.2027 "${file}"`));
+    assert.deepEqual(movement(resultRows(valid)), [["0001", "Т1", "Т2", 8]]);
+    const invalid = await runExcelTool(request(`${command} sourcevalue=31.02.2027 "${file}"`));
+    assert.match(invalid, /Некорректная дата/);
+    assert.equal(getDocumentReply(invalid), null);
+  }
+});
+
+test("movement tools audit, transform, compare and reconcile actual XLSX plans", async () => {
+  const headers = ["Со склада", "На склад", "Артикул", "Количество"];
+  const plan = (name, values) => fixture(name, { headers, rows: values.map(row => Object.fromEntries(row.map((value, i) => [headers[i], value]))) });
+  const left = plan("план 1", [["Т1", "Т2", "0001", 7], ["Т1", "Т2", "0001", 2], ["Т3", "Т2", "0002", 5]]);
+  const right = plan("план 2", [["Т1", "Т2", "0001", 4], ["Т2", "Т3", "0003", 1]]);
+  const broken = plan("план с ошибками", [["Т1", "Т1", "0001", 0], ["Т1", "Т2", "0001", 2], ["Т1", "Т2", "0001", 3]]);
+  const inventory = fixture("остатки плана", transferTable);
+  const price = fixture("цены плана", { headers: ["Артикул", "Цена"], rows: [{ Артикул: "0001", Цена: 12.5 }] });
+  const run = command => runExcelTool(request("/excel " + command));
+  const chosen = resultRows(await run(`отобрать переносы from=Т1 include=0001 min=3 "${left}"`));
+  assert.deepEqual(movement(chosen), [["0001", "Т1", "Т2", 7]]);
+  assert.deepEqual(resultRows(await run(`проверить перенос "${broken}"`)).map(row => row["Строка данных"]), [1, 3]);
+  assert.deepEqual(movement(resultRows(await run(`объединить переносы "${left}" "${right}"`)))[0], ["0001", "Т1", "Т2", 13]);
+  assert.deepEqual(resultRows(await run(`сверить переносы "${left}" "${right}"`)).map(row => [row.Разница, row.Статус]), [[-5, "Изменено"], [-5, "Удалено"], [1, "Добавлено"]]);
+  assert.deepEqual(movement(resultRows(await run(`развернуть перенос "${right}"`)))[0], ["0001", "Т2", "Т1", 4]);
+  assert.deepEqual(movement(resultRows(await run(`заменить склад в переносе old=Т2 new=Т4 side=target "${left}"`)))[0], ["0001", "Т1", "Т4", 9]);
+  assert.deepEqual(movement(resultRows(await run(`разделить перенос target=Т2 to=Т4,Т5 "${right}"`))).slice(0, 2), [["0001", "Т1", "Т4", 2], ["0001", "Т1", "Т5", 2]]);
+  assert.deepEqual(movement(resultRows(await run(`скорректировать перенос factor=0.8 lot=3 cap=6 "${left}"`))), [["0001", "Т1", "Т2", 3], ["0002", "Т3", "Т2", 3]]);
+  assert.equal(resultRows(await run(`итоги переноса by=target "${left}"`))[0].Количество, 14);
+  assert.equal(resultRows(await run(`сальдо переноса "${left}"`)).find(row => row.Магазин === "Т1").Изменение, -9);
+  assert.equal(resultRows(await run(`остатки после переноса "${left}" "${inventory}"`)).find(row => row.Магазин === "Т1")["Остаток после"], 3);
+  const priced = resultRows(await run(`стоимость переноса "${left}" "${price}"`));
+  assert.equal(priced[0].Стоимость, 87.5);
+  assert.equal(priced[2].Статус, "Цена не найдена");
+  for (const [command, sheets] of [["сборка переноса", 2], ["приёмка переноса", 1], ["листы маршрутов", 2]]) {
+    const document = getDocumentReply(await run(`${command} "${left}"`));
+    assert.equal(xlsx.readFile(document.filePath).SheetNames.length, sheets);
+  }
+  for (const action of MOVEMENT_ACTIONS) assert.ok(hasTableOperation(action.example), action.id);
+});
+
+test("natural transfer drafts infer sheets and headers, run no export until applied and pin inputs", async t => {
+  const report = xlsx.utils.book_new();
+  xlsx.utils.book_append_sheet(report, xlsx.utils.aoa_to_sheet([["Служебный лист"]]), "Описание");
+  xlsx.utils.book_append_sheet(report, xlsx.utils.aoa_to_sheet([["Складской отчёт"], [], ["Артикул", "Магазин", "Остаток", "Продажи"], ["0001", "Т1", 12, 0], ["0001", "Т2", 1, 5]]), "Остатки.xlsx");
+  const file = "data/черновик.xlsx";
+  fs.mkdirSync("data", { recursive: true });
+  xlsx.writeFile(report, file);
+  const step = { op: "transfer", from: ["Т1"], to: ["Т2"], target: 6, reserve: 2, where: [{ column: "Продажи", operator: "num=", value: 0 }] };
+  let response = { inputs: [{ file: 1, sheet: "Остатки.xlsx", header: 3 }], steps: [step] };
+  process.env.OPENROUTER_API_KEY = "test";
+  process.env.MODEL_EXCEL = "spreadsheet-planner";
+  const call = t.mock.method(globalThis, "fetch", async (_url, options) => {
+    const sent = JSON.parse(options.body);
+    assert.equal(sent.model, "spreadsheet-planner");
+    const metadata = JSON.parse(sent.messages.at(-1).content);
+    assert.deepEqual(metadata.files[0].sheets[1].headers, [{ row: 3, columns: ["Артикул", "Магазин", "Остаток", "Продажи"] }]);
+    assert.ok(!JSON.stringify(metadata.files).includes("0001"));
+    return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(response) } }] }) };
+  });
+  t.after(() => { delete process.env.OPENROUTER_API_KEY; delete process.env.MODEL_EXCEL; });
+  const query = `/excel план переноса Перенеси из Т1 в Т2 товары без продаж "${file}"`;
+  const before = fs.readdirSync("exports").length;
+  const draft = await runExcelTool(request(query));
+  assert.match(draft, /Проверил черновик[^]*Откуда Т1 → куда Т2[^]*0001 · 5/);
+  assert.equal(fs.readdirSync("exports").length, before);
+  const command = draft.split("\n").at(-1);
+  assert.deepEqual(movement(resultRows(await runExcelTool(request(command)))), [["0001", "Т1", "Т2", 5]]);
+  assert.equal(call.mock.callCount(), 1);
+  response = { error: "До какого остатка пополнять Т2?" };
+  assert.match(await runExcelTool(request(query)), /^Нужно уточнение.*пополнять Т2/);
+  response = { inputs: [{ file: 2, sheet: "Невыбранный лист" }], steps: [step] };
+  assert.match(await runExcelTool(request(query)), /только номера переданных файлов/);
+  response = { steps: [{ ...step, to: "Т999" }], sheet: "Остатки.xlsx", header: 3 };
+  assert.match(await runExcelTool(request(query)), /Т999.*отсутствует/);
+  fs.appendFileSync(file, Buffer.from([0]));
+  assert.match(await runExcelTool(request(command)), /Файл изменился после проверки/);
+  assert.equal(fs.readdirSync("exports").length, before + 1);
 });
 
 test("file commands pipeline split and UTF-8 CSV preserve source files and leading zeros", async () => {

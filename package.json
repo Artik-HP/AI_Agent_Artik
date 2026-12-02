@@ -11,9 +11,7 @@
     "start:24x7": "node index.js --telegram",
     "test": "node --test test/*.test.js",
     "lint": "eslint .",
-    "migrate": "node scripts/migrate.js",
-    "smoke:fun": "node --test test/fun-smoke.test.js",
-    "test:fun:postgres": "node scripts/test-fun-postgres.js"
+    "migrate": "node scripts/migrate.js"
   },
   "keywords": [],
   "author": "",
@@ -33,7 +31,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "embedded-postgres": "^18.4.0-beta.17",
     "eslint": "^10.4.1",
     "globals": "^17.7.0"
   },

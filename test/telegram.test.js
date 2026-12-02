@@ -15,9 +15,18 @@ test("Telegram handlers enforce registration and process commands documents audi
     if (method === "getFile") return { file_path: "test.csv" };
     return { message_id: calls.length, chat: { id: payload.chat_id }, text: payload.text };
   });
-  t.mock.method(globalThis, "fetch", async url => String(url).includes("transcriptions")
-    ? { ok: true, json: async () => ({ text: "calc 3+4" }) }
-    : { ok: true, arrayBuffer: async () => Buffer.from("Артикул,Название,Остаток\nA1,pjur test,5\n") });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (String(url).includes("transcriptions")) {
+      return { ok: true, json: async () => ({ text: "calc 3+4" }) };
+    }
+    if (String(url).endsWith("/chat/completions")) {
+      const { messages } = JSON.parse(options.body);
+      assert.match(messages[0].content, /Ты AI_Agent_Artik[^]*архитектор программных систем/);
+      assert.equal(messages.at(-1).content, "Как устроена очередь?");
+      return { ok: true, json: async () => ({ choices: [{ message: { content: "Ответ архитектора" } }] }) };
+    }
+    return { ok: true, arrayBuffer: async () => Buffer.from("Артикул,Название,Остаток\nA1,pjur test,5\n") };
+  });
   const bot = createTelegramBot("123:test");
   bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
   let seq = 0;
@@ -31,6 +40,10 @@ test("Telegram handlers enforce registration and process commands documents audi
   assert.equal(calls.at(-1).payload.text, "Код неверный.");
   await message({ text: "/start test-access", entities: [{ type: "bot_command", offset: 0, length: 6 }] });
   assert.match(calls.at(-1).payload.text, /доступ открыт/);
+  assert.ok(calls.at(-1).payload.reply_markup.keyboard.flat().includes("📊 Перенос Excel"));
+  assert.ok(!calls.at(-1).payload.reply_markup.keyboard.flat().some(label => /фан/i.test(label)));
+  await message({ text: "/transfers@test_bot" });
+  assert.ok(calls.at(-1).payload.reply_markup.inline_keyboard.some(row => row[0].callback_data === "xl:move_shortage"));
   await message({ text: "calc 2+2" });
   assert.equal(calls.at(-1).payload.text, "4");
   await message({ text: "/help@test_bot" });
@@ -40,11 +53,21 @@ test("Telegram handlers enforce registration and process commands documents audi
   assert.equal(calls.length, beforeOtherBot);
   await message({ text: "Агент: coder" });
   assert.match(calls.at(-1).payload.text, /переключён: coder/);
+  process.env.OPENROUTER_API_KEY = "test";
+  process.env.MODEL_DEFAULT = "test";
+  await message({ text: "/architect Как устроена очередь?" });
+  assert.equal(calls.at(-1).payload.text, "Ответ архитектора");
   await message({ text: "/справка" });
   assert.ok(!calls.at(-1).payload.text.includes("Файл справки не найден"));
   await message({ document: { file_id: "doc", file_unique_id: "doc", file_name: "товары.csv" } });
   assert.match(calls.at(-1).payload.text, /Файл получил/);
   assert.equal(fs.readdirSync("data/telegram/777").length, 1);
+  await message({ text: "/files@test_bot" });
+  assert.match(calls.at(-1).payload.text, /Загрузки этого чата[^]*товары\.csv/);
+  await message({ text: "/excel колонки" });
+  assert.match(calls.at(-1).payload.text, /Строка заголовков: 1[^]*3\. "Остаток"/);
+  await message({ text: "/excel просмотр rows=1" });
+  assert.match(calls.at(-1).payload.text, /Показано первых непустых строк: 1 из 1\.[^]*"Артикул": "A1"[^]*"Остаток": "5"/);
   await message({ text: "/excel аналитика" });
   assert.match(calls.at(-1).payload.text, /Строк: 1/);
   const helpStart = calls.length;
@@ -57,7 +80,6 @@ test("Telegram handlers enforce registration and process commands documents audi
   const csvDocument = calls.findLast(call => call.method === "sendDocument");
   assert.ok(csvDocument, "CSV result must be attached as a Telegram document");
   assert.match(csvDocument.payload.document.filename, /\.csv$/);
-  process.env.OPENROUTER_API_KEY = "test";
   await message({ voice: { file_id: "voice", file_unique_id: "voice", duration: 1, mime_type: "audio/ogg" } });
   assert.equal(calls.at(-1).payload.text, "7");
   for (const action of [...EXCEL_ACTIONS.map(item => `xl:${item.id}`), ...CRITERIA_PRESETS.map(item => `crit:${item.id}`)]) {
@@ -69,9 +91,72 @@ test("Telegram handlers enforce registration and process commands documents audi
     assert.ok(calls.slice(start).some(call => call.method === "answerCallbackQuery"), action);
     assert.ok(calls.slice(start).some(call => ["sendMessage", "sendDocument"].includes(call.method)), action);
   }
-  await message({ text: "/testlong" });
-  const parts = calls.filter(call => call.method === "sendMessage" && /^A+$/.test(call.payload.text));
-  assert.equal(parts.map(call => call.payload.text).join("").length, 10000);
+});
+
+test("Telegram refuses work and registration in groups and returns a transfer workbook in private", async t => {
+  await registerUser(780, "test");
+  const calls = [];
+  t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === "getFile") return { file_path: "reserve.csv" };
+    return { message_id: calls.length, chat: { id: payload.chat_id }, text: payload.text };
+  });
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.ok(String(url).includes("/file/bot"), `Unexpected request: ${url}`);
+    return { ok: true, arrayBuffer: async () => Buffer.from("Артикул,Магазин,Остаток\n0001,Т1,15\n0001,Т2,2\n") };
+  });
+  const bot = createTelegramBot("123:test");
+  bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+  const user = { id: 780, is_bot: false, first_name: "Test" };
+  let seq = 30000;
+  const message = (fields, chat = { id: 780, type: "private" }, from = user) => bot.handleUpdate({
+    update_id: ++seq, message: { message_id: seq, date: 1791586800, from, chat, ...fields }
+  });
+  const document = { file_id: "reserve", file_unique_id: "reserve", file_name: "остатки.csv" };
+  const group = { id: -780, type: "supergroup" };
+  await message({ text: "/start test-access", entities: [{ type: "bot_command", offset: 0, length: 6 }] }, group);
+  assert.match(calls.at(-1).payload.text, /личный чат/);
+  await message({ document }, group);
+  await message({ document }, { id: 781, type: "private" }, { ...user, id: 781 });
+  assert.equal(calls.filter(call => call.method === "getFile").length, 0);
+  assert.match(calls.at(-1).payload.text, /приватный/);
+  await message({ document });
+  assert.ok(calls.at(-1).payload.reply_markup.inline_keyboard.some(row => row[0].callback_data === "xl:move_catalog"));
+  await bot.handleUpdate({ update_id: ++seq, callback_query: {
+    id: String(seq), from: user, chat_instance: "test", data: "xl:move_catalog",
+    message: { message_id: 1, date: 1791586800, chat: { id: 780, type: "private" }, text: "menu" }
+  } });
+  assert.ok(calls.at(-1).payload.reply_markup.inline_keyboard.some(row => row[0].callback_data === "xl:move_rebalance"));
+  await message({ text: '/excel перенос дефицита from="Т1" to="Т2" target=6 reserve=2' });
+  assert.match(calls.findLast(call => call.method === "sendDocument").payload.document.filename, /\.xlsx$/);
+});
+
+test("Telegram previews the next page of an uploaded table without a model request", async t => {
+  await registerUser(779, "test");
+  const replies = [];
+  t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
+    if (method === "getFile") return { file_path: "pages.csv" };
+    if (method === "sendMessage") replies.push(payload.text);
+    return { message_id: replies.length, chat: { id: 779 }, text: payload.text };
+  });
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.ok(String(url).includes("/file/bot"), `Unexpected request: ${url}`);
+    return { ok: true, arrayBuffer: async () => Buffer.from("Артикул,Остаток\nA1,1\nA2,0\n") };
+  });
+  const bot = createTelegramBot("123:test");
+  bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+  let seq = 20000;
+  const message = fields => bot.handleUpdate({ update_id: ++seq, message: {
+    message_id: seq, date: 1791586800, from: { id: 779, is_bot: false, first_name: "Test" },
+    chat: { id: 779, type: "private" }, ...fields
+  } });
+  await message({ document: { file_id: "pages", file_unique_id: "pages", file_name: "страницы.csv" } });
+  await message({ text: "/excel просмотр rows=1" });
+  const next = replies.at(-1).split("\n").find(line => line.startsWith("/excel просмотр "));
+  assert.ok(next, replies.at(-1));
+  await message({ text: next });
+  assert.match(replies.at(-1), /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Артикул": "A2"; "Остаток": "0"/);
+  assert.ok(!replies.at(-1).includes("Следующая страница:"));
 });
 
 test("long speech transcripts are split before sending to Telegram", async t => {
@@ -98,4 +183,39 @@ test("long speech transcripts are split before sending to Telegram", async t => 
   } });
   assert.equal(replies[0], "Распознаю голос...");
   assert.equal(replies.slice(1).join(""), `Распознал: ${transcript}${Buffer.from("😀".repeat(2500)).toString("base64")}`);
+});
+
+test("Telegram reports failed edits and allows a successful retry without losing the source", async t => {
+  await registerUser(778, "test");
+  process.env.OPENROUTER_API_KEY = "test";
+  process.env.MODEL_DEFAULT = "test";
+  const file = "data/telegram/778/остатки.csv";
+  fs.mkdirSync("data/telegram/778", { recursive: true });
+  fs.writeFileSync(file, "Артикул,Цена\nA1,12\n");
+  const before = fs.readFileSync(file), replies = [];
+  t.mock.method(Telegram.prototype, "callApi", async (_method, payload) => {
+    if (payload.text) replies.push(payload.text);
+    return { message_id: replies.length, chat: { id: 778 }, text: payload.text };
+  });
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({
+    edits: [{ file, matchColumn: "Артикул", matchValue: "A1", setColumn: "Цена", setValue: 0 }]
+  }) } }] }) }));
+  const bot = createTelegramBot("123:test");
+  bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+  let sequence = 20000;
+  const send = text => bot.handleUpdate({ update_id: ++sequence, message: {
+    message_id: sequence, date: 1791586800, from: { id: 778, is_bot: false, first_name: "Test" },
+    chat: { id: 778, type: "private" }, text
+  } });
+  const rename = t.mock.method(fs, "renameSync", () => { throw new Error("synthetic EBUSY"); });
+  await send(`/excel поменяй цену A1 на 0 в "${file}"`);
+  assert.match(replies.at(-1), /Пропущено:[^]*synthetic EBUSY[^]*Бэкап:/);
+  assert.ok(!replies.at(-1).includes("Изменено:"));
+  assert.deepEqual(fs.readFileSync(file), before);
+  rename.mock.restore();
+  await send(`/excel поменяй цену A1 на 0 в "${file}"`);
+  assert.match(replies.at(-1), /Изменено:[^]*Цена="0"/);
+  assert.match(fs.readFileSync(file, "utf8"), /A1,0/);
+  await send("calc 2+2");
+  assert.equal(replies.at(-1), "4");
 });

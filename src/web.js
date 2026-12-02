@@ -5,6 +5,7 @@ import path from "node:path";
 import express from "express";
 
 import Agent from "./agent.js";
+import { hasDescribedTransfer } from "./tools/excel/excelTool.js";
 import * as memory from "./memory.js";
 import { CRITERIA_PRESETS, EXCEL_ACTIONS } from "./telegram.js";
 import { sanitizeFileName } from "./utils/fileNames.js";
@@ -152,8 +153,15 @@ function ensureSession(req, res) {
  * @param {string} answer
  * @returns {{reply: string, file?: {name: string, url: string}, image?: {url: string}}}
  */
-function formatAnswer(answer) {
+function formatAnswer(answer, message) {
   const text = String(answer);
+  if (/^(?:\/excel\s+)?план переноса(?:\s|$)/i.test(message) || hasDescribedTransfer(message)) {
+    const draft = text.match(/\nКоманда для создания файла\n(\/excel цепочка [^\r\n]+)$/);
+    if (draft && text.startsWith("Проверил черновик на загруженных данных.")) {
+      return { reply: text.slice(0, draft.index), draftCommand: draft[1] };
+    }
+    if (text.startsWith("Нужно уточнение. ")) return { reply: text, clarifyDraft: true };
+  }
   const document = getDocumentReply(text);
 
   if (document) {
@@ -338,7 +346,7 @@ export function createWebApp() {
       const agent = getSessionAgent(sessionId);
       const answer = await agent.process(message);
 
-      res.json(formatAnswer(String(answer)));
+      res.json(formatAnswer(String(answer), message));
     } catch (error) {
       logError("Ошибка веб-чата:", error);
       res.status(500).json({
@@ -400,6 +408,7 @@ export function createWebApp() {
       );
 
       res.json({
+        path: projectPath,
         message: `Файл получен: ${projectPath}. Выбери действие ниже или напиши, что сделать.`
       });
     } catch (error) {

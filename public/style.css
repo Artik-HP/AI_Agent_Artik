@@ -58,6 +58,7 @@ h1{margin:10px 0 12px;font-size:clamp(28px,3.5vw,42px);line-height:1.2;letter-sp
 .bubble.user::before{content:"ВЫ";color:#d4e9e1}
 .bubble.error{background:#fff4f3;border-color:#eed1ce;color:#933d37}
 .bubble-text{white-space:pre-wrap}
+.draft-action{margin-top:12px}
 .bubble.typing{display:flex;gap:5px;align-items:center;padding:18px}
 .bubble.typing::before{content:none}
 .typing span{width:6px;height:6px;border-radius:50%;background:#5a8f7f;animation:blink 1.2s infinite}

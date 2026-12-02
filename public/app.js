@@ -14,6 +14,8 @@
   const categoryButtons = [...document.querySelectorAll(".category-btn")];
   let activeCategory = "all";
   let busy = false;
+  let selectedPlan = null;
+  const uploadPaths = [];
 
   // Только представление: команды и примеры приходят из прежнего API.
   const ACTION_UI = {
@@ -22,15 +24,18 @@
     order_categories: ["goods", "package-search", "Заказ презервативов и лубрикантов по категориям.", "Заказ по категориям"],
     dead_stock: ["goods", "archive", "Найди товары, которые не продались."],
     redistribute: ["goods", "recycle", "Подготовь развозку товаров с учётом продаж."],
-    criteria: ["goods", "target", "Перемещение по реализации, продажам или запасу."],
-    opening_transfer: ["goods", "truck", "Перенеси остатки из «Начала» в подходящие магазины."],
-    transfer: ["goods", "file-output", "Подготовь документы по книге перемещения."],
-    transfer_template: ["goods", "file-spreadsheet", "Создай шаблон для подготовки перемещения."],
+    criteria: ["transfers", "target", "Перемещение по реализации, продажам или запасу."],
+    opening_transfer: ["transfers", "truck", "Перенеси остатки из «Начала» в подходящие магазины."],
+    transfer: ["plans", "file-output", "Подготовь документы по книге перемещения."],
+    transfer_template: ["plans", "file-spreadsheet", "Создай шаблон для подготовки перемещения."],
     sheets: ["structure", "list", "Посмотри, какие листы есть в загруженной книге."],
+    columns: ["structure", "columns3", "Узнай названия колонок перед настройкой операции."],
+    preview: ["structure", "table2", "Посмотри первые строки и значения перед обработкой таблицы."],
+    uploaded_files: ["structure", "files", "Найди путь к одной из последних загрузок в этом чате."],
     search: ["analytics", "search", "Найди нужный товар в таблице."],
     filter: ["clean", "scissors", "Оставь в таблице только нужные товары."],
     help: ["automation", "book-open", "Открой справку по командам и примерам."],
-    text_transfer: ["goods", "pen-line", "Опиши перемещение товаров обычным сообщением."],
+    text_transfer: ["transfers", "pen-line", "Опиши перемещение товаров обычным сообщением."],
     table_filter: ["clean", "filter", "Отбери строки по значениям и условиям."],
     table_sort: ["structure", "arrow-down-wide-narrow", "Расположи строки в нужном порядке."],
     table_dedup: ["clean", "copy-minus", "Оставь одну строку для каждого ключа."],
@@ -50,11 +55,18 @@
     table_split: ["structure", "split", "Раздели таблицу на листы по магазинам или поставщикам."],
     table_validate: ["clean", "shield-check", "Проверь обязательные поля и корректность чисел."],
     table_abc: ["analytics", "chart-pie", "Выдели товары с наибольшим вкладом в результат."],
-    table_transfer: ["goods", "truck", "Настрой источники, получателей, резерв и лимиты."],
+    table_transfer: ["transfers", "truck", "Настрой источники, получателей, резерв и лимиты."],
     table_export: ["structure", "save", "Сохрани результат в формате Excel или CSV."],
     table_pipeline: ["automation", "workflow", "Выполни несколько операций последовательно."],
     table_instruction: ["automation", "message-square", "Опиши задачу — AI составит план обработки."]
   };
+
+  function actionPresentation(action) {
+    if (action.id === "move_draft") return ["transfers", "message-square", action.description];
+    if (action.id.startsWith("move_")) return ["transfers", "truck", action.description];
+    if (action.id.startsWith("plan_")) return ["plans", "file-spreadsheet", action.description];
+    return ACTION_UI[action.id] || ["automation", "sparkles", action.description || "Открой действие в диалоге."];
+  }
 
   /** @param {string} name @returns {HTMLImageElement} */
   function icon(name) {
@@ -93,7 +105,7 @@
   /**
    * @param {"bot"|"user"} role
    * @param {string} text
-   * @param {{file?: {name: string, url: string}, image?: {url: string}}} [extra]
+   * @param {{file?: {name: string, url: string}, image?: {url: string}, draftCommand?: string, clarification?: string, uploadPath?: string}} [extra]
    * @returns {HTMLDivElement}
    */
   function addBubble(role, text, extra) {
@@ -106,6 +118,23 @@
     textEl.className = "bubble-text";
     textEl.textContent = text;
     bubble.appendChild(textEl);
+
+    if (extra?.draftCommand || extra?.clarification) {
+      const apply = document.createElement("button");
+      apply.type = "button";
+      apply.className = "button button-secondary draft-action";
+      apply.textContent = extra.draftCommand ? "Создать Excel по плану" : "Уточнить описание";
+      apply.addEventListener("click", () => {
+        if (extra.draftCommand) sendMessage(extra.draftCommand, apply, "Создать Excel по проверенному плану");
+        else {
+          messageInput.value = extra.clarification + "\nУточнение: ";
+          autoResize();
+          focusComposer();
+          messageInput.setSelectionRange(messageInput.value.length, messageInput.value.length);
+        }
+      });
+      bubble.appendChild(apply);
+    }
 
     if (extra?.image) {
       const img = document.createElement("img");
@@ -134,12 +163,37 @@
         <span class="file-action">Скачать</span><img class="icon" src="/assets/icons/download.svg" alt="">
       `;
       bubble.appendChild(link);
+      addFileAction(bubble, "Работать с этой книгой", () => {
+        selectedPlan = "exports/" + extra.file.name;
+        excelSearch.value = "";
+        categoryButtons.find(button => button.dataset.category === "plans").click();
+        document.getElementById("heroCatalogButton").click();
+        setStatus("success", "Книга выбрана для операций с планом");
+      });
     }
+
+    if (extra?.uploadPath) addFileAction(bubble, "Вставить ссылку на файл", () => {
+      const quoted = JSON.stringify(extra.uploadPath);
+      const placeholder = /"data\/[^"\n]+\.(?:xlsx|xls|csv)"/i;
+      if (placeholder.test(messageInput.value)) messageInput.value = messageInput.value.replace(placeholder, () => quoted);
+      else if (!messageInput.value.includes(quoted)) messageInput.value = (messageInput.value.trimEnd() + " " + quoted).trimStart();
+      autoResize();
+      focusComposer();
+    });
 
     chatLog.appendChild(bubble);
     chatLog.scrollTop = chatLog.scrollHeight;
 
     return bubble;
+  }
+
+  function addFileAction(bubble, label, handler) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button button-secondary draft-action";
+    button.textContent = label;
+    button.addEventListener("click", handler);
+    bubble.appendChild(button);
   }
 
   /**
@@ -172,8 +226,9 @@
   /**
    * @param {string} message
    * @param {HTMLButtonElement} [source]
+   * @param {string} [displayText]
    */
-  async function sendMessage(message, source = sendButton) {
+  async function sendMessage(message, source = sendButton, displayText = message) {
     if (busy || !message.trim()) {
       return;
     }
@@ -181,7 +236,7 @@
     setBusy(true);
     source.dataset.state = "loading";
     setStatus("loading", "Агент готовит ответ…");
-    addBubble("user", message);
+    addBubble("user", displayText);
     messageInput.value = "";
     autoResize();
     showTyping();
@@ -205,7 +260,11 @@
         return;
       }
 
-      addBubble("bot", data.reply, { file: data.file, image: data.image });
+      const draftPrefix = /^\/excel\s+план переноса(?:\s|$)/i;
+      addBubble("bot", data.reply, {
+        file: data.file, image: data.image, draftCommand: data.draftCommand,
+        clarification: data.clarifyDraft ? (draftPrefix.test(message) ? message : "/excel план переноса " + message) : undefined
+      });
       source.dataset.state = "success";
       setStatus("success", "Ответ получен");
 
@@ -248,6 +307,15 @@
     sendMessage(messageInput.value);
   });
 
+  document.getElementById("draftTransferButton").addEventListener("click", () => {
+    const prefix = "/excel план переноса ";
+    if (!/^\/excel\s+план переноса(?:\s|$)/i.test(messageInput.value)) messageInput.value = prefix + messageInput.value;
+    messageInput.placeholder = "Откуда, куда и при каких условиях перенести товар?";
+    autoResize();
+    focusComposer();
+    messageInput.setSelectionRange(messageInput.value.length, messageInput.value.length);
+  });
+
   messageInput.addEventListener("input", autoResize);
   messageInput.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -271,19 +339,42 @@
   });
 
   fileInput.addEventListener("change", async () => {
-    const file = fileInput.files?.[0];
+    const files = [...(fileInput.files || [])];
 
-    if (busy || !file) {
+    if (busy || !files.length) {
       fileInput.value = "";
       return;
     }
 
     setBusy(true);
-    setStatus("loading", "Загружаю таблицу…");
+    if (files.length > 12) {
+      setBusy(false);
+      fileInput.value = "";
+      setStatus("error", "Выбери до 12 файлов за один раз.");
+      return;
+    }
+    setStatus("loading", "Загружаю таблицы…");
     document.getElementById("heroUploadButton").dataset.state = "loading";
-    addBubble("user", `📎 ${file.name}`);
+    addBubble("user", files.map(file => "📎 " + file.name).join("\n"));
     showTyping();
 
+    let uploaded = 0;
+    try {
+      for (const file of files) {
+        if (await uploadTable(file)) uploaded++;
+      }
+      const state = uploaded === files.length ? "success" : "error";
+      document.getElementById("heroUploadButton").dataset.state = state;
+      setStatus(state, `Загружено ${uploaded} из ${files.length} файлов`);
+    } finally {
+      hideTyping();
+      setBusy(false);
+      fileInput.value = "";
+      focusComposer();
+    }
+  });
+
+  async function uploadTable(file) {
     try {
       const contentBase64 = await fileToBase64(file);
       const response = await fetch("/api/upload", {
@@ -292,24 +383,18 @@
         body: JSON.stringify({ filename: file.name, contentBase64 })
       });
       const data = await response.json();
-
-      hideTyping();
-      const bubble = addBubble("bot", response.ok ? data.message : (data.error || "Не удалось загрузить файл."));
-      if (!response.ok) bubble.classList.add("error");
-      const state = response.ok ? "success" : "error";
-      document.getElementById("heroUploadButton").dataset.state = state;
-      setStatus(state, response.ok ? `Файл загружен: ${file.name}` : (data.error || "Не удалось загрузить файл."));
+      if (response.ok) {
+        uploadPaths.push(data.path);
+        if (uploadPaths.length > 12) uploadPaths.shift();
+        addBubble("bot", data.message, { uploadPath: data.path });
+        return true;
+      }
+      addBubble("bot", `${file.name} · ${data.error || "Не удалось загрузить файл."}`).classList.add("error");
     } catch {
-      hideTyping();
-      addBubble("bot", "Не удалось загрузить файл. Проверь соединение и попробуй ещё раз.").classList.add("error");
-      document.getElementById("heroUploadButton").dataset.state = "error";
-      setStatus("error", "Не удалось загрузить файл");
-    } finally {
-      setBusy(false);
-      fileInput.value = "";
-      focusComposer();
+      addBubble("bot", `${file.name} · Не удалось загрузить файл. Проверь соединение.`).classList.add("error");
     }
-  });
+    return false;
+  }
 
   /**
    * @param {File} file
@@ -332,7 +417,7 @@
   /** @param {object} action @returns {HTMLButtonElement} */
   function renderChip(action) {
     const chip = document.createElement("button");
-    const ui = ACTION_UI[action.id] || ["automation", "sparkles", action.description || "Открой действие в диалоге."];
+    const ui = actionPresentation(action);
     chip.type = "button";
     chip.className = "action-button";
     chip.dataset.action = action.id;
@@ -358,6 +443,14 @@
         addBubble("bot", action.hint.join("\n"));
         if (action.example) {
           messageInput.value = action.example;
+          if (action.id.startsWith("plan_") && selectedPlan) {
+            const placeholder = /"data\/[^"\n]+\.(?:xlsx|xls|csv)"/i;
+            const input = JSON.stringify(selectedPlan);
+            if (placeholder.test(messageInput.value)) {
+              messageInput.value = messageInput.value.replace(placeholder, () => input);
+              if (uploadPaths.length === 1) messageInput.value = messageInput.value.replace(placeholder, () => JSON.stringify(uploadPaths[0]));
+            } else messageInput.value += " " + input;
+          }
           autoResize();
         }
         chip.dataset.state = "success";
@@ -372,7 +465,7 @@
 
   /** @param {object} action @param {object[]} criteria @returns {HTMLElement} */
   function renderFunction(action, criteria) {
-    const ui = ACTION_UI[action.id] || ["automation", "sparkles", action.description || "Открой действие в диалоге."];
+    const ui = actionPresentation(action);
     const card = document.createElement("article");
     card.className = "excel-function";
     if (["order", "analytics", "table_instruction"].includes(action.id)) card.classList.add("featured-function");

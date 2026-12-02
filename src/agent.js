@@ -5,6 +5,7 @@ import path from "node:path";
 import defaultAgent from "./agents/default.js";
 import coder from "./agents/coder.js";
 import architect from "./agents/architect.js";
+import { WORK_CHAT_SYSTEM_PROMPT } from "./agents/systemPrompt.js";
 import { getNews } from "./tools/news.js";
 import { getWeather } from "./tools/weather.js";
 import { searchYouTube } from "./tools/youtube.js";
@@ -17,38 +18,20 @@ import { askModel } from "./model.js";
 import { describeRunningCode } from "./version.js";
 import { getDatabaseStatus } from "./database.js";
 import { hasSheetIntent } from "./tools/excel/sheets.js";
-import { shouldEditExcel } from "./tools/excel/excelTool.js";
+import { hasDescribedTransfer, shouldEditExcel } from "./tools/excel/excelTool.js";
 import { shouldTransferOpeningStock } from "./tools/excel/openingStockTransfer.js";
 import { hasTableOperation } from "./tools/excel/tableOperations.js";
 import { drawImage, editImage, formatImageResult } from "./tools/drawImage.js";
 const MODELS = {
   default: process.env.MODEL_DEFAULT || process.env.OPENROUTER_MODEL,
   coder: process.env.MODEL_CODER,
-  architect: process.env.MODEL_ARCHITECT,
-  router: process.env.MODEL_ROUTER
+  architect: process.env.MODEL_ARCHITECT
 };
-/**
- * @interface MemoryModule
- * @property {(text: string) => void} save
- * @property {() => string[]} getAll
- * @property {() => void} clear
- * @property {(index: number) => boolean} remove
- * @property {(text: string) => boolean} removeByText
- */
 
 /**
  * Тип ролей агентов
  * @typedef {Record<string, string>} AgentRoles
  */
-/**
- * @interface ToolsModule
- * @property {(expression: string) => number|string} calculate
- * @property {() => string} getTime
- * @property {() => string} generateUuid
- * @property {(text: string) => string} encodeBase64
- * @property {() => number} randomNumber
- */
-
 const MEMORY_COMMANDS = /** @type {Set<string>} */ (
   new Set([
     "что ты помнишь",
@@ -89,6 +72,7 @@ export function shouldUseExcelTool(lower) {
     lower === "/excel" ||
     lower.startsWith("/excel ") ||
     hasTableOperation(lower) ||
+    hasDescribedTransfer(lower) ||
     lower === "/purchase-order" ||
     lower.startsWith("/purchase-order ") ||
     shouldTransferOpeningStock(lower) ||
@@ -488,6 +472,10 @@ const HELP_SECTIONS = [
     title: "📊 Excel/CSV",
     lines: [
       "/excel — справка по модулю: поиск, аналитика, заказ, редактирование",
+      "/files — список файлов для работы с Excel/CSV",
+      "/excel колонки — заголовки выбранной таблицы",
+      "/excel просмотр — первые строки выбранной таблицы без изменения файла",
+      "/excel переносы — сценарии и параметры переноса товаров между складами и магазинами",
       "/excel перенос из начала — план перемещения товаров без розничных продаж в магазины с пустым Концом"
     ]
   },
@@ -540,26 +528,6 @@ constructor(chatId = "default") {
   // currentAgent — текущий режим агента
   /** Путь к последней картинке этого чата — цель для «измени картинку». */
   this.lastImagePath = null;
-}  /**
-   * @returns {string}
-   */
-  showContext() {
-  // showContext — показать краткосрочную историю диалога
-
-  if (this.conversationHistory.length === 0) {
-    return "История текущего диалога пустая.";
-  }
-
-  return this.conversationHistory
-    .map((message, index) => {
-      const role =
-        message.role === "user"
-          ? "Ты"
-          : "Агент";
-
-      return `${index + 1}. ${role}: ${message.content}`;
-    })
-    .join("\n\n");
 }
 
   /**
@@ -602,6 +570,12 @@ constructor(chatId = "default") {
     }
     if (lower === "/search" || lower.startsWith("/search ")) {
       return this.search(text.slice(7).trim());
+    }
+    if (lower === "/files" || /^\/excel\s+файлы$/i.test(text)) {
+      return String(await tools.excel.run({ query: "/excel файлы", chatId: this.chatId }));
+    }
+    if (/^\/(?:excel|purchase-order)(?:\s|$)/i.test(text)) {
+      return this.runExcel(text);
     }
     if (lower === "/news") return getNews("");
 
@@ -671,17 +645,15 @@ if (lower === "/memory search" || lower.startsWith("/memory search ")) {
 
   const memories = await memory.getAll(this.chatId);
 
-  const found = memories.filter(item =>
-    item.toLowerCase().includes(query)
+  const found = memories.flatMap((item, index) =>
+    item.toLowerCase().includes(query) ? [`${index + 1}. ${item}`] : []
   );
 
   if (found.length === 0) {
     return "В памяти ничего не найдено.";
   }
 
-  return found
-    .map((item, index) => `${index + 1}. ${item}`)
-    .join("\n");
+  return found.join("\n");
 }
 
     if (lower === "/history") {
@@ -739,10 +711,6 @@ if (lower === "/random") {
   return await tools.random.run();
 }
 
-    if (lower === "/testlong") {
-      return "A".repeat(10000);
-   }
-
     if (lower === "/whoami") {
       return `Твой Chat ID: ${this.chatId}`;
     }
@@ -797,13 +765,7 @@ if (shouldAnalyzeCodebase(lower)) {
 }
 
 if (shouldUseExcelTool(lower)) {
-  const memories = await memory.getAll(this.chatId);
-
-  return String(await tools.excel.run({
-    query: text,
-    memories,
-    chatId: this.chatId
-  }));
+  return this.runExcel(text);
 }
 
 if (shouldUseProjectManager(lower)) {
@@ -925,6 +887,8 @@ const route = await chooseTool(text);
     }
 
     if (route && route.tool && route.tool !== "none") {
+      if (route.tool === "excel") return this.runExcel(route.input || text);
+
       const tool = tools[route.tool];
 
       if (!tool) {
@@ -933,13 +897,7 @@ const route = await chooseTool(text);
 
 let toolInput = route.input;
 
-if (route.tool === "excel") {
-  toolInput = {
-    query: route.input || text,
-    memories: await memory.getAll(this.chatId),
-    chatId: this.chatId
-  };
-} else if (route.tool === "projects") {
+if (route.tool === "projects") {
   toolInput = {
     query: route.input || text,
     chatId: this.chatId
@@ -947,7 +905,7 @@ if (route.tool === "excel") {
 }
 const toolResult = await tool.run(toolInput);
 
-if (route.tool === "draw" || route.tool === "excel" || route.tool === "projects") {
+if (route.tool === "projects") {
   return String(toolResult);
 }
 
@@ -959,6 +917,15 @@ return await analyzeResults(
 
     return await this.askAi(text);
   }
+
+  /** @param {string} query */
+  async runExcel(query) {
+    return String(await tools.excel.run({
+      query,
+      memories: await memory.getAll(this.chatId),
+      chatId: this.chatId
+    }));
+  }
   /**
    * @param {string} city
    * @returns {Promise<string>}
@@ -969,63 +936,10 @@ return await analyzeResults(
   }
 
 
-  /**
-   * @param {string} userText
-   * @param {string} toolName
-   * @param {string} toolInput
-   * @param {string} toolResult
-   * @returns {Promise<string>}
-   */
-  async answerWithToolResult(userText, toolName, toolInput, toolResult) {
-    const memories = await memory.getAll(this.chatId);
-    const messages = [
-      {
-        role: "system",
-        content: `Ты AI-агент.
-
-Тебе уже дали готовый результат инструмента.
-
-НЕ говори, что у тебя нет доступа к интернету.
-НЕ говори, что ты не можешь узнать погоду.
-Используй только данные из результата инструмента.
-
-Ответь простым языком.
-
-Память:
-${memories.join("\n")}`
-      },
-      {
-        role: "user",
-        content: `Вопрос пользователя:
-${userText}
-
-Инструмент:
-${toolName}
-
-Вход:
-${toolInput}
-
-Результат инструмента:
-${toolResult}`
-      }
-    ];
-
-    const model =
-      MODELS[this.currentAgent] ||
-      MODELS.default;
-
-    return await askModel(messages, model);
-  }
-
   async askAi(text) {
-    
-    const memories = await memory.getAll(this.chatId)
-
-let agentRole = AGENTS[this.currentAgent] || AGENTS.default;
-let cleanText = text;
-let selectedModel =
-  MODELS[this.currentAgent] ||
-  MODELS.default;
+    let agentRole = AGENTS[this.currentAgent] || AGENTS.default;
+    let cleanText = text;
+    let selectedModel = MODELS[this.currentAgent] || MODELS.default;
 
     if (/^\/coder(?:\s|$)/i.test(text)) {
       agentRole = AGENTS.coder;
@@ -1044,42 +958,40 @@ let selectedModel =
     }
 
     if (!cleanText) return "Напиши вопрос после команды.";
-    // сохраняем сообщение пользователя
+
+    const memories = await memory.getAll(this.chatId);
+    const userContent = memories.length
+      ? JSON.stringify({ request: cleanText, memory: memories })
+      : cleanText;
 
     const messages = /** @type {Message[]} */ ([
       {
         role: "system",
-        content: `${agentRole}
-
-Память:
-${memories.join("\n")}`
+        content: `${WORK_CHAT_SYSTEM_PROMPT}\n\n${agentRole}`
       },
 
       ...this.conversationHistory,
-      { role: "user", content: cleanText }
+      { role: "user", content: userContent }
     ]);
-    // добавляем всю историю
-    
+
     const answer = await askModel(
       messages,
       selectedModel
     );
 
-    this.conversationHistory.push({
-      role: "user",
-      content: cleanText
-    }, {
-      role: "assistant",
-      content: answer
-    });
-    // сохраняем ответ агента
-
-    if (this.conversationHistory.length > 100) {
-      this.conversationHistory =
-        this.conversationHistory.slice(-100);
-    }
-    // оставляем последние 100 сообщений
+    this.recordTurn(cleanText, answer);
     return answer;
+  }
+
+  /** @param {string} request @param {string} answer */
+  recordTurn(request, answer) {
+    this.conversationHistory.push(
+      { role: "user", content: request },
+      { role: "assistant", content: answer }
+    );
+    if (this.conversationHistory.length > 100) {
+      this.conversationHistory = this.conversationHistory.slice(-100);
+    }
   }
 
   /**
@@ -1095,16 +1007,7 @@ async search(query) {
 
     const answer = await searchWeb(query);
 
-    this.conversationHistory.push({
-      role: "user",
-      content: `/search ${query}`
-    });
-
-    this.conversationHistory.push({
-      role: "assistant",
-      content: answer
-    });
-
+    this.recordTurn(`/search ${query}`, answer);
     return answer;
   }
 
@@ -1134,16 +1037,7 @@ async search(query) {
 
     const answer = await analyzeResults(query, "search", rawResult);
 
-    this.conversationHistory.push({
-      role: "user",
-      content: `/search ${query}`
-    });
-
-    this.conversationHistory.push({
-      role: "assistant",
-      content: answer
-    });
-
+    this.recordTurn(`/search ${query}`, answer);
     return answer;
   }
 

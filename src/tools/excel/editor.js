@@ -260,7 +260,8 @@ function backupFile(filePath) {
 /**
  * @typedef {{
  *   edit: EditPlanItem,
- *   reason: string
+ *   reason: string,
+ *   backupPath?: string
  * }} SkippedEditResult
  */
 
@@ -290,83 +291,111 @@ export async function applyEditPlan(edits) {
   }
 
   for (const [file, fileEdits] of editsByFile) {
-    let fullPath;
+    const fileSkipped = [];
+    let backupPath;
 
     try {
-      fullPath = resolveProjectPath(file);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      for (const edit of fileEdits) skipped.push({ edit, reason: errorMessage });
-      continue;
-    }
-
-    if (!fs.existsSync(fullPath)) {
-      for (const edit of fileEdits) skipped.push({ edit, reason: "файл не найден" });
-      continue;
-    }
-
-    await withFileLock(fullPath, async () => {
-      const workbook = new ExcelJS.Workbook();
-      const extension = path.extname(fullPath).toLowerCase();
-      if (extension === ".csv" || extension === ".xls") {
-        const source = readSpreadsheetFile(fullPath);
-        await workbook.xlsx.load(xlsx.write(source, { type: "buffer", bookType: "xlsx" }));
-      } else {
-        await workbook.xlsx.readFile(fullPath);
+      const fullPath = resolveProjectPath(file);
+      if (!fs.existsSync(fullPath)) {
+        for (const edit of fileEdits) skipped.push({ edit, reason: "файл не найден" });
+        continue;
       }
-
-      const backupPath = backupFile(fullPath);
-      let changed = false;
-
-      for (const edit of fileEdits) {
-        const worksheet = edit.sheet
-          ? workbook.getWorksheet(edit.sheet)
-          : workbook.worksheets[0];
-
-        if (!worksheet) {
-          skipped.push({ edit, reason: `лист "${edit.sheet}" не найден` });
-          continue;
-        }
-
-        const { columns: headerMap, rowNumber: headerRowNumber } = mapHeadersToColumns(worksheet, edit);
-        const matchCol = headerMap.get(normalizeHeader(edit.matchColumn));
-        const setCol = headerMap.get(normalizeHeader(edit.setColumn));
-
-        if (!matchCol || !setCol) {
-          skipped.push({ edit, reason: "колонка не найдена в файле" });
-          continue;
-        }
-
-        let rowsChanged = 0;
-
-        worksheet.eachRow((row, rowNumber) => {
-          if (rowNumber <= headerRowNumber) return;
-
-          const cellValue = row.getCell(matchCol).text.trim();
-
-          if (cellValue === String(edit.matchValue).trim()) {
-            row.getCell(setCol).value = edit.setValue;
-            rowsChanged++;
-            changed = true;
-          }
-        });
-
-        if (rowsChanged > 0) {
-          applied.push({ edit, rowsChanged, backupPath });
-        } else {
-          skipped.push({ edit, reason: "совпадений не найдено" });
-        }
-      }
-
-      if (changed) {
+      // Одна очередь и одна цель публикации даже для внутренних симлинков.
+      const targetPath = fs.realpathSync(fullPath);
+      await withFileLock(targetPath, async () => {
+        const workbook = new ExcelJS.Workbook();
+        const extension = path.extname(fullPath).toLowerCase();
         if (extension === ".csv" || extension === ".xls") {
-          const updated = xlsx.read(await workbook.xlsx.writeBuffer(), { type: "buffer" });
-          xlsx.writeFile(updated, fullPath, { bookType: extension === ".csv" ? "csv" : "biff8" });
+          const source = readSpreadsheetFile(fullPath);
+          await workbook.xlsx.load(xlsx.write(source, { type: "buffer", bookType: "xlsx" }));
         } else {
-          await workbook.xlsx.writeFile(fullPath);
+          await workbook.xlsx.readFile(fullPath);
+        }
+
+        const pending = [];
+
+        for (const edit of fileEdits) {
+          const worksheet = edit.sheet
+            ? workbook.getWorksheet(edit.sheet)
+            : workbook.worksheets[0];
+
+          if (!worksheet) {
+            fileSkipped.push({ edit, reason: `лист "${edit.sheet}" не найден` });
+            continue;
+          }
+
+          const { columns: headerMap, rowNumber: headerRowNumber } = mapHeadersToColumns(worksheet, edit);
+          const matchCol = headerMap.get(normalizeHeader(edit.matchColumn));
+          const setCol = headerMap.get(normalizeHeader(edit.setColumn));
+
+          if (!matchCol || !setCol) {
+            fileSkipped.push({ edit, reason: "колонка не найдена в файле" });
+            continue;
+          }
+
+          let rowsChanged = 0;
+
+          worksheet.eachRow((row, rowNumber) => {
+            if (rowNumber <= headerRowNumber) return;
+
+            const cellValue = row.getCell(matchCol).text.trim();
+
+            if (cellValue === String(edit.matchValue).trim()) {
+              row.getCell(setCol).value = edit.setValue;
+              rowsChanged++;
+            }
+          });
+
+          if (rowsChanged > 0) {
+            pending.push({ edit, rowsChanged });
+          } else {
+            fileSkipped.push({ edit, reason: "совпадений не найдено" });
+          }
+        }
+
+        if (pending.length > 0) {
+          let output = await workbook.xlsx.writeBuffer();
+          if (extension === ".csv" || extension === ".xls") {
+            const updated = xlsx.read(output, { type: "buffer" });
+            output = xlsx.write(updated, { type: "buffer", bookType: extension === ".csv" ? "csv" : "biff8" });
+          }
+          backupPath = backupFile(fullPath);
+          // Короткое уникальное имя не превышает лимит даже у длинного исходника.
+          const temporaryPath = path.join(path.dirname(targetPath), `.artik-edit-${randomUUID()}${extension}`);
+          let temporaryOwned = false;
+          try {
+            const descriptor = fs.openSync(temporaryPath, "wx", fs.statSync(targetPath).mode & 0o777);
+            temporaryOwned = true;
+            try {
+              fs.writeFileSync(descriptor, output);
+              fs.fsyncSync(descriptor);
+            } finally {
+              fs.closeSync(descriptor);
+            }
+            fs.renameSync(temporaryPath, targetPath);
+            temporaryOwned = false;
+          } catch (error) {
+            if (temporaryOwned) {
+              try { fs.rmSync(temporaryPath); }
+              catch (cleanupError) {
+                throw new Error(`${error.message}; не удалось удалить временный файл ${temporaryPath}: ${cleanupError.message}`, { cause: cleanupError });
+              }
+            }
+            throw error;
+          }
+          // Правка становится применённой только после успешной замены файла.
+          applied.push(...pending.map(item => ({ ...item, backupPath })));
+        }
+      });
+    } catch (error) {
+      const reason = `не удалось применить изменения: ${error instanceof Error ? error.message : String(error)}`;
+      for (const edit of fileEdits) {
+        if (!fileSkipped.some(item => item.edit === edit)) {
+          fileSkipped.push({ edit, reason, ...(backupPath ? { backupPath } : {}) });
         }
       }
-    });
+    }
+    skipped.push(...fileSkipped);
   }
 
   return { applied, skipped };
@@ -386,7 +415,6 @@ export function formatEditResult(result) {
         `- ${item.edit.file}: ${item.edit.matchColumn}="${item.edit.matchValue}" → ${item.edit.setColumn}="${item.edit.setValue}" (строк: ${item.rowsChanged})`
       );
     }
-    lines.push(`\nБэкап: ${result.applied[0].backupPath}`);
   }
 
   if (result.skipped.length > 0) {
@@ -395,6 +423,10 @@ export function formatEditResult(result) {
       lines.push(`- ${JSON.stringify(item.edit)}: ${item.reason}`);
     }
   }
+
+  const backups = [...new Set([...result.applied, ...result.skipped].map(item => item.backupPath).filter(Boolean))];
+  if (backups.length === 1) lines.push(`\nБэкап: ${backups[0]}`);
+  else if (backups.length > 1) lines.push(`\nБэкапы:\n${backups.map(file => `- ${file}`).join("\n")}`);
 
   if (result.applied.length === 0 && result.skipped.length === 0) {
     return "Не нашёл, что менять. Уточни файл, колонку-ориентир и значения.";

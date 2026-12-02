@@ -112,21 +112,19 @@ export function looksLikeGeneratedReport(filePath) {
   return generatedMarkers.some(marker => fileName.includes(marker));
 }
 
-/**
- * Каталоги автопоиска для конкретного чата. Свои загрузки — в приоритете;
- * общие таблицы проекта идут следом, но БЕЗ data/telegram, иначе в выборку
- * попадут файлы чужих чатов.
- * @param {string|null} [chatId]
- * @returns {string[]}
- */
-export function discoverChatFiles(chatId = null) {
-  const ownDir = String(chatId || "").startsWith("web:")
-    ? `data/web/${String(chatId).slice(4)}`
+/** @param {string|null} [chatId] */
+export function discoverUploadedFiles(chatId = null) {
+  if (!chatId) return [];
+  const id = String(chatId);
+  const ownDir = id.startsWith("web:")
+    ? `data/web/${id.slice(4)}`
     : `${TELEGRAM_DIR}/${chatId}`;
-  const own = chatId
-    ? discoverSpreadsheetFiles(ownDir)
-    : [];
+  return discoverSpreadsheetFiles(ownDir);
+}
 
+/** @param {string|null} [chatId] */
+export function discoverChatFiles(chatId = null) {
+  const own = discoverUploadedFiles(chatId);
   if (own.length > 0) {
     return own;
   }

@@ -1,5 +1,6 @@
 import "./setup.js";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import net from "node:net";
 import test from "node:test";
 import { spawn } from "node:child_process";
@@ -28,6 +29,26 @@ test("CLI executes piped commands and closes its HTTP server on exit", async () 
   const result = await launch([], "calc 2+2\nexit\n");
   assert.equal(result.code, 0, result.output);
   assert.match(result.output, /Агент: 4/);
+});
+
+test("CLI previews CSV rows without an API key or output files", async () => {
+  fs.mkdirSync("data", { recursive: true });
+  fs.writeFileSync("data/просмотр CLI.csv", "Артикул,Остаток\nA1,0\nA2,5\n");
+  const result = await launch([], '/excel просмотр rows=1 "data/просмотр CLI.csv"\n/excel просмотр offset=1 rows=1 "data/просмотр CLI.csv"\nexit\n');
+  assert.equal(result.code, 0, result.output);
+  assert.match(result.output, /Показано первых непустых строк: 1 из 2\.[^]*"Артикул": "A1"; "Остаток": "0"/);
+  assert.match(result.output, /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Артикул": "A2"; "Остаток": "5"/);
+  assert.equal(fs.existsSync("exports"), false);
+});
+
+test("CLI generates a warehouse transfer plan from an explicit CSV without an API key", async () => {
+  fs.mkdirSync("data", { recursive: true });
+  fs.writeFileSync("data/перенос CLI.csv", "Артикул,Магазин,Остаток\n0001,Т1,12\n0001,Т2,2\n");
+  const result = await launch([], '/excel перенос дефицита from=Т1 to=Т2 target=5 "data/перенос CLI.csv"\nexit\n');
+  assert.equal(result.code, 0, result.output);
+  const exported = result.output.match(/Excel-файл: (exports\/table-[^\r\n]+\.xlsx)/);
+  assert.ok(exported, result.output);
+  assert.ok(fs.statSync(exported[1]).size > 0);
 });
 
 test("missing Telegram token causes a failed exit without a lingering healthy server", async () => {

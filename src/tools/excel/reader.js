@@ -392,9 +392,10 @@ export function extractNamedSpreadsheetPaths(text, labels) {
  * Здесь путь вырезается тем же разбором, что и находит его, — вместе с
  * кавычками, если он был закавычен.
  * @param {string} text
+ * @param {{ preserveWhitespace?: boolean }} [options]
  * @returns {string}
  */
-export function stripSpreadsheetPaths(text) {
+export function stripSpreadsheetPaths(text, { preserveWhitespace = false } = {}) {
   let result = String(text || "");
 
   for (const filePath of extractSpreadsheetPaths(result)) {
@@ -408,7 +409,7 @@ export function stripSpreadsheetPaths(text) {
     }
   }
 
-  return result.replace(/\s+/g, " ").trim();
+  return (preserveWhitespace ? result : result.replace(/\s+/g, " ")).trim();
 }
 
 /**

@@ -55,13 +55,16 @@ import {
 } from "./sheets.js";
 import { searchRows } from "./search.js";
 import { runEdit } from "./editor.js";
-import { discoverChatFiles } from "./shared.js";
+import { discoverChatFiles, discoverUploadedFiles, normalizeInput } from "./shared.js";
 import { hasTableOperation, runTableOperation } from "./tableOperations.js";
-import { TABLE_HELP } from "./operationCatalog.js";
+import { TABLE_HELP, TRANSFER_HELP } from "./operationCatalog.js";
 
 const HELP_TEXT = [
   "Excel-модуль. Всё, что делают кнопки, можно написать словами.",
   "Файл бот берёт последний присланный — или назови его в той же строке.",
+  "• /files — список таблиц; скопируй нужный путь в команду.",
+  "• /excel колонки — названия колонок; можно указать sheet=\"Товары\" header=3 и путь к файлу.",
+  "• /excel просмотр — строки без изменения файла; rows=5 (от 1 до 20), offset=0 (пропуск строк), sheet и header. В ответе — команда следующей страницы.",
   "",
   "📦 ЗАКАЗ ПОСТАВЩИКУ",
   "• заказ поставщику",
@@ -76,6 +79,7 @@ const HELP_TEXT = [
   "• prefixes=PJ,SO — только артикулы с этими префиксами",
   "",
   "🎯 ПЕРЕНОС ПО УСЛОВИЮ",
+  "• /excel переносы — готовые команды, гибкие условия отправителя и получателя, резервы, нормы и лимиты.",
   "• перенеси где реализация<20%",
   "• перенеси с Т1, Т7 и Т9 на Т10 где остаток>3",
   "• перенеси с Т1 на Т9 и Т10 кроме Т5 где запас>60",
@@ -132,45 +136,6 @@ const HELP_TEXT = [
   "выгрузках, бот берёт самую свежую — иначе её продажи сложились бы дважды.",
   "Основные действия есть и на кнопках; перенос из начала запускается командой."
 ].join("\n");
-
-/**
- * Сохраняет явный выбор файлов при передаче запроса табличным операциям.
- * @param {unknown} input
- * @returns {{ query: string, memories: string[], files: string[], chatId: string|null }}
- */
-function normalizeInput(input) {
-  if (typeof input === "string") {
-    return {
-      query: input,
-      memories: [],
-      files: [],
-      chatId: null
-    };
-  }
-
-  if (input && typeof input === "object") {
-    const record = /** @type {Record<string, unknown>} */ (input);
-    const rawQuery = record["query"];
-    const rawMemories = record["memories"];
-    const rawChatId = record["chatId"];
-
-    return {
-      query: typeof rawQuery === "string" ? rawQuery : String(rawQuery ?? ""),
-      memories: Array.isArray(rawMemories)
-        ? rawMemories.filter((value) => typeof value === "string")
-        : [],
-      files: Array.isArray(record.files) ? record.files.map(String) : [],
-      chatId: rawChatId ? String(rawChatId) : null
-    };
-  }
-
-  return {
-    query: "",
-    memories: [],
-    files: [],
-    chatId: null
-  };
-}
 
 /**
  * @param {string} query
@@ -355,6 +320,12 @@ export function shouldEditExcel(lower) {
   );
 }
 
+export function hasDescribedTransfer(query) {
+  return /(?:^|\s)(?:перенеси|перемести|перебрось|распредели|перенести|переместить)(?=\s)/iu.test(query) &&
+    /(?:^|\s)(?:из|со?|від|з)\s+[^.!?\n]+?\s+(?:на|в|до)\s+[^.!?\n]+/iu.test(query) &&
+    /резерв|остав|залиш|пополн|дефицит|излиш|срок|услови|артикул|категори|упаков|партия|продаж|ост[аи]тк/iu.test(query);
+}
+
 /**
  * @param {string} query
  * @param {string[]} memories
@@ -377,8 +348,22 @@ export async function runExcelTool(input) {
   if (!query || lower === "help" || lower === "помощь") {
     return HELP_TEXT + "\n\nНОВЫЕ ОПЕРАЦИИ EXCEL/CSV\n\n" + TABLE_HELP;
   }
+  if (lower === "переносы") return TRANSFER_HELP;
 
-  if (hasTableOperation(query)) {
+  if (lower === "файлы") {
+    const isCli = !request.chatId || request.chatId === "default";
+    const files = (isCli ? discoverChatFiles() : discoverUploadedFiles(request.chatId)).slice(0, 10);
+    if (!files.length) {
+      return isCli ? "Таблицы в data/ не найдены." : "В этом чате пока нет загруженных таблиц. Прикрепи Excel или CSV.";
+    }
+    return [
+      isCli ? "Таблицы в data/ (до 10 последних):" : "Загрузки этого чата (до 10 последних):",
+      ...files.map(file => `• ${JSON.stringify(file)}`),
+      "Чтобы выбрать конкретный файл, скопируй путь в команду, например /excel колонки \"путь к файлу.csv\"."
+    ].join("\n");
+  }
+
+  if (hasTableOperation(request.query)) {
     return runTableOperation(request);
   }
 
@@ -455,6 +440,8 @@ export async function runExcelTool(input) {
     return formatTextTransferResult(result);
   }
 
+  if (hasDescribedTransfer(query)) return runTableOperation({ ...request, query: "/excel план переноса " + query });
+
   if (shouldBuildTransfer(lower)) {
     const result = await buildTransferDoc({
       query,
@@ -485,7 +472,8 @@ export async function runExcelTool(input) {
     return formatDeadStockResult(result);
   }
 
-  if (shouldPrepareSalesOrder(lower)) {
+  const intent = stripSpreadsheetPaths(query).trim().toLowerCase();
+  if (shouldPrepareSalesOrder(intent)) {
     const result = await prepareSalesOrder({
       query,
       memories: request.memories,
@@ -538,6 +526,13 @@ export async function runExcelTool(input) {
     return formatSearchMatches(
       searchRows(loadWorkbooks(files), searchQuery)
     );
+  }
+
+  if (!/^\/purchase-order(?:\s|$)/i.test(request.query) &&
+      !/^заказ(?=$|[\s.!?])/u.test(intent) &&
+      !/(?:заказ\s+(?:поставщику|только|весь)|закупк[ауие])(?=$|[^\p{L}])/u.test(intent) &&
+      !hasExplicitPurchaseOrderFiles(query, [])) {
+    return "Не распознал операцию с таблицей. Команды и примеры: /excel помощь. Для задачи своими словами: /excel инструкция …";
   }
 
   if (

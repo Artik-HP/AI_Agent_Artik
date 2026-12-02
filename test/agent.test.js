@@ -311,6 +311,11 @@ test("agent prepares supplier purchase order from Excel files", async () => {
   ]);
 
   const agent = new Agent(chatId);
+  await memory.save(`остатки=${stockFile} прайс=${priceFile}`, chatId);
+  const unknown = await agent.process(`/excel закащ "${stockFile}"`);
+  assert.match(unknown, /Не распознал операцию/);
+  assert.doesNotMatch(unknown, /Excel-файл:/);
+  await memory.clear(chatId);
   const answer = await agent.process(
     `/excel заказ остатки=${stockFile} прайс=${priceFile}`
   );

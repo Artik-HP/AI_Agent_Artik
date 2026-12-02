@@ -1,15 +1,11 @@
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { loadPlugins } from "./registry.js";
 
 export async function migrationFiles() {
-  const root = new URL("../../migrations/", import.meta.url);
-  const files = (await fs.readdir(root)).filter(name => /^\d+.*\.sql$/.test(name)).sort().map(name => ({ id: name, url: new URL(name, root) }));
-  for (const plugin of await loadPlugins()) for (const name of plugin.migrations) {
-    if (!/^\d+[a-zA-Z0-9_.-]*\.sql$/.test(name)) throw new Error("Некорректное имя миграции плагина");
-    files.push({ id: `${plugin.id}/${name}`, url: new URL(name, plugin.directory) });
-  }
-  return files;
+  const root = new URL("../migrations/", import.meta.url);
+  const entries = await fs.readdir(root, { withFileTypes: true });
+  return entries.filter(entry => entry.isFile() && /^\d+.*\.sql$/.test(entry.name))
+    .map(entry => entry.name).sort().map(name => ({ id: name, url: new URL(name, root) }));
 }
 
 /** Одна транзакция и transaction-level lock совместимы с PgBouncer Neon. */

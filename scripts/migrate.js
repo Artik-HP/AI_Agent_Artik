@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { dbTransaction, closeDatabase, isDatabaseConfigured } from "../src/database.js";
-import { migrate } from "../src/fun/migrations.js";
+import { migrate } from "../src/migrations.js";
 
 try {
   if (!isDatabaseConfigured()) throw new Error("Для миграций требуется DATABASE_URL.");
