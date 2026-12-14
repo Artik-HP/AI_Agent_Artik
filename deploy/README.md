@@ -73,9 +73,8 @@ sudo systemctl reload nginx
 sudo certbot --nginx -d zoriopad.com --redirect
 ```
 
-В `.env` на сервере задай `WEB_APP_URL=https://zoriopad.com`,
-`WEB_APP_USERNAME=artik` и свой `WEB_APP_PASSWORD`, затем перезапусти сервис.
-Production-веб-интерфейс без пароля закрыт; `/health` остаётся доступен
+В `.env` на сервере задай `WEB_APP_URL=https://zoriopad.com`, затем
+перезапусти сервис. Веб-интерфейс открыт без пароля; `/health` доступен
 проверке сервера. В конфигурации Nginx проксируй запросы на
 `http://127.0.0.1:10000`.
 

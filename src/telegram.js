@@ -5,7 +5,6 @@ import crypto from "node:crypto";
 import { Markup, Telegraf } from "telegraf";
 import Agent from "./agent.js";
 import * as memory from "./memory.js";
-import { isRegistered, registerUser } from "./botUsers.js";
 import {
   detectAudioFormat,
   transcribeAudio
@@ -21,43 +20,6 @@ import { describeRunningCode } from "./version.js";
 import { DRAFT_ACTION, MOVEMENT_ACTIONS, TABLE_ACTIONS, TRANSFER_ACTIONS } from "./tools/excel/operationCatalog.js";
 
 const agents = new Map();
-
-/**
- * Статический список пользователей с рабочим доступом. Остальным нужна регистрация.
- * @param {string|undefined} raw
- * @returns {Set<string>|null}
- */
-function parseAllowedChatIds(raw) {
-  const ids = String(raw || "")
-    .split(",")
-    .map(id => id.trim())
-    .filter(Boolean);
-
-  return ids.length > 0 ? new Set(ids) : null;
-}
-
-const ALLOWED_CHAT_IDS = parseAllowedChatIds(process.env.ALLOWED_CHAT_IDS);
-
-/**
- * Код регистрации из .env. Если задан, бот закрыт по умолчанию: доступ есть
- * только у ALLOWED_CHAT_IDS (статический список) и у тех, кто прислал верный
- * код через /start (динамический список в bot_users, см. botUsers.js). Если
- * не задан — новые регистрации закрыты; существующий доступ сохраняется.
- */
-const REGISTRATION_CODE = String(process.env.REGISTRATION_CODE || "").trim() || null;
-
-/**
- * @param {string|number|undefined} chatId
- * @returns {Promise<boolean>}
- */
-async function isChatAllowed(chatId) {
-
-  if (ALLOWED_CHAT_IDS && ALLOWED_CHAT_IDS.has(String(chatId))) {
-    return true;
-  }
-
-  return await isRegistered(chatId);
-}
 
 const GUIDE_FILE_PATH = process.env.GUIDE_FILE_PATH || (
   process.platform === "win32" && fs.existsSync("D:/telegram excel/Справка — команды Telegram Excel.txt")
@@ -1082,54 +1044,23 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
     }
     try {
       if (start) return await next();
-      const allowed = await isChatAllowed(ctx.chat.id);
       const retiredCallback = ctx.callbackQuery && "data" in ctx.callbackQuery && ctx.callbackQuery.data.startsWith("f:");
       if (retiredCallback || RETIRED_KEYBOARD_LABEL.test(text) || RETIRED_MODE_COMMAND.test(text)) {
         if (retiredCallback) {
           await ctx.answerCbQuery().catch(() => {});
           await ctx.editMessageReplyMarkup({ inline_keyboard: [] }).catch(() => {});
         }
-        if (allowed) return await ctx.reply("Фан-режим отключён. Для Excel выбери «Перенос Excel» или отправь /excel.", MAIN_KEYBOARD);
-        return await ctx.reply("Фан-режим отключён. Для рабочего доступа отправь /start.", Markup.removeKeyboard());
+        return await ctx.reply("Фан-режим отключён. Для Excel выбери «Перенос Excel» или отправь /excel.", MAIN_KEYBOARD);
       }
-      if (allowed) return await next();
-      if (ctx.callbackQuery) return await ctx.answerCbQuery("Сначала зарегистрируйся через /start.");
-      await ctx.reply("Этот бот приватный. Для доступа отправь /start код-регистрации.", Markup.removeKeyboard());
+      return await next();
     } catch (error) {
       await handleTelegramError(ctx, error);
     }
   });
 
   bot.start(async ctx => {
-    const chatId = ctx.chat?.id;
-
     try {
-      if (await isChatAllowed(chatId)) {
-        return await ctx.reply(WELCOME_MESSAGE, {
-          parse_mode: "HTML",
-          ...MAIN_KEYBOARD
-        });
-      }
-
-      if (!REGISTRATION_CODE) {
-        return await ctx.reply("Доступ не настроен. Обратись к администратору.");
-      }
-
-      const text = "text" in ctx.message ? ctx.message.text : "";
-      const code = text.replace(/^\/start(?:@\S+)?\s*/i, "").trim();
-
-      if (!code) {
-        return await ctx.reply("Этот бот приватный. Напиши: /start код-регистрации.");
-      }
-
-      if (code !== REGISTRATION_CODE) {
-        return await ctx.reply("Код неверный.");
-      }
-
-      await registerUser(chatId, ctx.from?.username);
-      logInfo(`Зарегистрирован новый chatId по коду: ${chatId}`);
-
-      return await ctx.reply(`Код верный, доступ открыт.\n\n${WELCOME_MESSAGE}`, {
+      return await ctx.reply(WELCOME_MESSAGE, {
         parse_mode: "HTML",
         ...MAIN_KEYBOARD
       });

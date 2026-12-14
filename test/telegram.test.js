@@ -5,10 +5,9 @@ import test from "node:test";
 import { Telegram } from "telegraf";
 import { registerUser } from "../src/botUsers.js";
 
-process.env.REGISTRATION_CODE = "test-access";
 const { createTelegramBot, EXCEL_ACTIONS, CRITERIA_PRESETS } = await import("../src/telegram.js");
 
-test("Telegram handlers enforce registration and process commands documents audio and buttons", async t => {
+test("Telegram handlers are open without registration and process commands documents audio and buttons", async t => {
   const calls = [];
   t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
     calls.push({ method, payload });
@@ -34,12 +33,8 @@ test("Telegram handlers enforce registration and process commands documents audi
     message_id: seq, date: 1791586800, from: { id: 777, is_bot: false, first_name: "Test" },
     chat: { id: 777, type: "private" }, ...fields
   } });
-  await message({ text: "/whoami" });
-  assert.match(calls.at(-1).payload.text, /приватный/);
-  await message({ text: "/start wrong", entities: [{ type: "bot_command", offset: 0, length: 6 }] });
-  assert.equal(calls.at(-1).payload.text, "Код неверный.");
-  await message({ text: "/start test-access", entities: [{ type: "bot_command", offset: 0, length: 6 }] });
-  assert.match(calls.at(-1).payload.text, /доступ открыт/);
+  await message({ text: "/start", entities: [{ type: "bot_command", offset: 0, length: 6 }] });
+  assert.ok(!/код|приватный/i.test(calls.at(-1).payload.text));
   assert.ok(calls.at(-1).payload.reply_markup.keyboard.flat().includes("📊 Перенос Excel"));
   assert.ok(!calls.at(-1).payload.reply_markup.keyboard.flat().some(label => /фан/i.test(label)));
   await message({ text: "/transfers@test_bot" });
@@ -93,7 +88,7 @@ test("Telegram handlers enforce registration and process commands documents audi
   }
 });
 
-test("Telegram refuses work and registration in groups and returns a transfer workbook in private", async t => {
+test("Telegram refuses work in groups and returns a transfer workbook in private", async t => {
   await registerUser(780, "test");
   const calls = [];
   t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
@@ -114,12 +109,10 @@ test("Telegram refuses work and registration in groups and returns a transfer wo
   });
   const document = { file_id: "reserve", file_unique_id: "reserve", file_name: "остатки.csv" };
   const group = { id: -780, type: "supergroup" };
-  await message({ text: "/start test-access", entities: [{ type: "bot_command", offset: 0, length: 6 }] }, group);
+  await message({ text: "/start", entities: [{ type: "bot_command", offset: 0, length: 6 }] }, group);
   assert.match(calls.at(-1).payload.text, /личный чат/);
   await message({ document }, group);
-  await message({ document }, { id: 781, type: "private" }, { ...user, id: 781 });
   assert.equal(calls.filter(call => call.method === "getFile").length, 0);
-  assert.match(calls.at(-1).payload.text, /приватный/);
   await message({ document });
   assert.ok(calls.at(-1).payload.reply_markup.inline_keyboard.some(row => row[0].callback_data === "xl:move_catalog"));
   await bot.handleUpdate({ update_id: ++seq, callback_query: {
@@ -152,7 +145,7 @@ test("old Telegram keyboards are replaced or removed without calling the model",
     assert.ok(!calls.at(-1).payload.reply_markup.keyboard.flat().includes("🎮 Фан"));
   }
   await message(783, "🎮 Фан");
-  assert.equal(calls.at(-1).payload.reply_markup.remove_keyboard, true);
+  assert.ok(calls.at(-1).payload.reply_markup.keyboard.flat().includes("📊 Перенос Excel"));
   await bot.handleUpdate({ update_id: ++seq, callback_query: {
     id: String(seq), from: { id: 782, is_bot: false, first_name: "Test" }, chat_instance: "test", data: "f:legacy",
     message: { message_id: 1, date: 1791586800, chat: { id: 782, type: "private" }, text: "old menu" }
