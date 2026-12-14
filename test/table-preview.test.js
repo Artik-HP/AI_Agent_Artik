@@ -169,3 +169,52 @@ test("preview continuation preserves sheet names that resemble paths or contain 
     assert.match(last, /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Код": "002"/);
   }
 });
+
+test("preview selects and orders columns, keeping the selection when paging both ways", async () => {
+  const file = workbook("data/выбор колонок.xlsx", [
+    ["Артикул", "Прайс.xlsx", "Примечание"],
+    ["0001", 0, "скрыто"], ["0002", 5, "скрыто"], ["0003", 7, "скрыто"]
+  ]);
+  const agent = new Agent("preview-selection");
+  const selection = 'columns="Прайс.xlsx,Артикул"';
+  const first = await agent.process(`/excel просмотр rows=1 ${selection} "${file}"`);
+  assert.match(first, /1\. "Прайс\.xlsx": 0; "Артикул": "0001"/);
+  assert.ok(!first.includes("Примечание"));
+  assert.ok(!first.includes("Предыдущая страница:"));
+  const next = first.split("\n").find(line => line.startsWith("/excel просмотр "));
+  assert.ok(next.includes(selection), next);
+  const second = await agent.process(next);
+  assert.match(second, /2\. "Прайс\.xlsx": 5; "Артикул": "0002"/);
+  const back = second.match(/Предыдущая страница:\n([^\n]+)/)?.[1];
+  assert.ok(back.includes(selection), back);
+  assert.equal(await agent.process(back), first);
+  const exhausted = await agent.process(`/excel просмотр offset=100 rows=1 ${selection} "${file}"`);
+  assert.match(exhausted, /Предыдущая страница:\n\/excel просмотр offset=2 rows=1/);
+  assert.match(await agent.process(`/excel просмотр columns="Примечание,Примечание" "${file}"`), /без повторений/);
+});
+
+test("profile and key check report real row numbers with no model calls or filesystem changes", async t => {
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("Table diagnostics must not use the network"); });
+  const file = workbook("data/диагностика.xlsx", [["Пустой лист"]], [
+    ["Данные", [["Заголовок отчёта"], [], ["Артикул", "Магазин", "Остаток"],
+      ["0007", "Т1", 0], [], ["0007", "Т2", " "], ["0007", "Т1", 3], ["", "Т2", 0], ["7", "Т2", 3],
+      ["0007", "Т1", 3]
+    ]]
+  ]);
+  const agent = new Agent("table-inspections"), before = fs.readFileSync(file);
+  const entries = fs.readdirSync(".", { recursive: true }).sort();
+  const source = `sheet="Данные" header=3 "${file}"`;
+  const profile = await agent.process(`/excel профиль данных columns="Остаток,Артикул" ${source}`);
+  assert.match(profile, /Строк данных: 6\.\n"Остаток" — заполнено: 5, пусто: 1, разных: 2\./);
+  assert.match(profile, /"Артикул" — заполнено: 5, пусто: 1, разных: 2\./);
+  assert.ok(!profile.includes('"Магазин"'));
+  const keys = await agent.process(`/excel проверить ключ columns="Артикул,Магазин" ${source}`);
+  assert.match(keys, /Строк с пустой частью ключа: 1\. Повторяющихся ключей: 1 \(строк: 3\)/);
+  assert.match(keys, /Строки листа с пустым ключом: 8\./);
+  assert.match(keys, /Повторы в строках листа: 7 \(первое вхождение: 4\), 10 \(первое вхождение: 4\)/);
+  assert.match(await agent.process(`/excel проверить ключ ${source}`), /Укажи параметр columns/);
+  assert.equal(getDocumentReply(profile), null);
+  assert.equal(getDocumentReply(keys), null);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(fs.readdirSync(".", { recursive: true }).sort(), entries);
+});

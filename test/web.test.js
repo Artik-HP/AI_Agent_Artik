@@ -73,7 +73,7 @@ test("HTTP upload chat reports images and session isolation work on a separate D
   assert.equal((await request("/")).status, 200);
   assert.ok((await (await request("/api/quick-actions")).json()).actions.length > 10);
   const actions = (await (await request("/api/quick-actions")).json()).actions.filter(action => action.id.startsWith("table_"));
-  assert.equal(actions.length, 23);
+  assert.equal(actions.length, 25);
   assert.ok(actions.every(action => action.description && action.demo && action.example && action.hint));
   const upload = await request("/api/upload", {
     filename: `товары ${"ё".repeat(130)}.csv`, contentBase64: Buffer.from("Артикул,Название,Остаток,Цена\nA1,pjur test,5,12\nA2,other,0,4\n").toString("base64")
@@ -106,6 +106,13 @@ test("HTTP upload chat reports images and session isolation work on a separate D
   assert.match(nextPage.reply, /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Артикул": "A2"[^]*"Остаток": "0"/);
   assert.equal(nextPage.file, undefined);
   assert.ok(!nextPage.reply.includes("Следующая страница:"));
+  const profileAction = actions.find(action => action.id === "table_profile");
+  const profile = await (await request("/api/chat", { message: profileAction.example }, cookie)).json();
+  assert.match(profile.reply, /"Остаток" — заполнено: 2, пусто: 0, разных: 2/);
+  assert.equal(profile.file, undefined);
+  assert.ok(actions.some(action => action.id === "table_keyCheck"));
+  const keyCheck = await (await request("/api/chat", { message: '/excel проверить ключ columns="Остаток,Артикул"' }, cookie)).json();
+  assert.match(keyCheck.reply, /Ключ заполнен и уникален/);
   const previewStranger = await (await request("/api/chat", { message: "/excel просмотр" })).json();
   assert.match(previewStranger.reply, /Сначала загрузи/);
   assert.ok(!previewStranger.reply.includes(uploaded[0]));

@@ -40,6 +40,8 @@
     table_sort: ["structure", "arrow-down-wide-narrow", "Расположи строки в нужном порядке."],
     table_dedup: ["clean", "copy-minus", "Оставь одну строку для каждого ключа."],
     table_duplicates: ["analytics", "scan-search", "Найди все повторяющиеся записи."],
+    table_profile: ["analytics", "chart-no-axes-combined", "Проверь заполненность и число разных значений по колонкам."],
+    table_keyCheck: ["clean", "shield-check", "Найди пустые и повторяющиеся ключи перед сверкой."],
     table_clean: ["clean", "eraser", "Убери лишние пробелы и приведи текст к единому виду."],
     table_append: ["structure", "files", "Собери несколько файлов в одну таблицу."],
     table_join: ["structure", "link", "Добавь данные из второго файла по общему ключу."],

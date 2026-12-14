@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import packageInfo from "../package.json" with { type: "json" };
 
 /**
  * Какой именно код сейчас работает.
@@ -76,7 +77,7 @@ function readNewestSourceTime() {
 }
 
 /**
- * Строка вида «2b707d3, файлы от 2026-09-05 08:41, запущен 09:35». Считается
+ * Строка вида «v1.1.0, 2b707d3, файлы от 2026-09-05 08:41, запущен 09:35». Считается
  * один раз за процесс: она описывает код, с которым процесс стартовал, а не
  * то, что лежит на диске сейчас.
  * @returns {string}
@@ -90,9 +91,11 @@ export function describeRunningCode() {
     .toISOString()
     .slice(0, 16)
     .replace("T", " ");
+  const newestSource = readNewestSourceTime();
   const parts = [
+    `v${packageInfo.version}`,
     readCommit(),
-    readNewestSourceTime() && `файлы от ${readNewestSourceTime()}`,
+    newestSource && `файлы от ${newestSource}`,
     `запущен ${started}`
   ].filter(Boolean);
 

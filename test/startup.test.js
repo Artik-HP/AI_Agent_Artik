@@ -34,10 +34,20 @@ test("CLI executes piped commands and closes its HTTP server on exit", async () 
 test("CLI previews CSV rows without an API key or output files", async () => {
   fs.mkdirSync("data", { recursive: true });
   fs.writeFileSync("data/просмотр CLI.csv", "Артикул,Остаток\nA1,0\nA2,5\n");
-  const result = await launch([], '/excel просмотр rows=1 "data/просмотр CLI.csv"\n/excel просмотр offset=1 rows=1 "data/просмотр CLI.csv"\nexit\n');
+  const commands = [
+    '/excel просмотр rows=1 "data/просмотр CLI.csv"',
+    '/excel просмотр offset=1 rows=1 "data/просмотр CLI.csv"',
+    '/excel профиль данных columns="Остаток" "data/просмотр CLI.csv"',
+    '/excel проверить ключ columns="Артикул" "data/просмотр CLI.csv"',
+    "/stats", "exit", ""
+  ];
+  const result = await launch([], commands.join("\n"));
   assert.equal(result.code, 0, result.output);
   assert.match(result.output, /Показано первых непустых строк: 1 из 2\.[^]*"Артикул": "A1"; "Остаток": "0"/);
   assert.match(result.output, /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Артикул": "A2"; "Остаток": "5"/);
+  assert.match(result.output, /"Остаток" — заполнено: 2, пусто: 0, разных: 2/);
+  assert.match(result.output, /Ключ заполнен и уникален/);
+  assert.match(result.output, /Код: v\d+\.\d+\.\d+/);
   assert.equal(fs.existsSync("exports"), false);
 });
 

@@ -22,11 +22,17 @@ const COMMANDS = {
 };
 const MULTI_STEPS = ["append", "join", "compare", ...MOVEMENT_MULTI];
 const FINAL_STEPS = ["split", "export", "movementPick", "movementReceive", "movementRouteSheets"];
+const INSPECTIONS = {
+  колонки: ["headers", "просмотра колонок", []],
+  просмотр: ["preview", "просмотра строк", ["rows", "offset", "columns"]],
+  "профиль данных": ["profile", "профиля данных", ["columns"]],
+  "проверить ключ": ["keyCheck", "проверки ключа", ["columns"]]
+};
 const TRANSFER_COMMANDS = [...TRANSFER_PRESETS].sort((a, b) => b.command.length - a.command.length);
 const FIELDS = {
   filter: ["column", "operator", "value", "where", "logic"], sort: ["column", "type", "order"],
   dedup: ["columns"], duplicates: ["columns"], clean: ["columns", "case"], append: [],
-  join: ["key", "key2", "how"], compare: ["key"], group: ["columns", "value", "agg"],
+  join: ["key", "key2", "columns", "columns2", "how"], compare: ["key", "key2", "columns", "columns2"], group: ["columns", "value", "agg"],
   pivot: ["row", "column", "value", "agg"], unpivot: ["columns"], select: ["columns"],
   rename: ["column", "name"], calculate: ["name", "left", "right", "operator"],
   replace: ["column", "from", "to"], fill: ["column", "value", "mode"], split: ["column"],
@@ -57,9 +63,11 @@ function commandOf(query) {
   const source = text(query).trim();
   const value = source.replace(/^\/excel\s*/i, "").trim().toLowerCase();
   const preset = TRANSFER_COMMANDS.find(item => value === item.command || value.startsWith(item.command + " "));
-  return (preset && [preset.command, "transfer", preset]) ?? Object.entries(COMMANDS).find(([name]) => value === name || value.startsWith(name + " ")) ??
-    (/^\/excel\s+колонки(?:\s|$)/i.test(source) ? ["колонки", "headers"] :
-      /^\/excel\s+просмотр(?:\s|$)/i.test(source) ? ["просмотр", "preview"] : undefined);
+  const inspection = /^\/excel\s+/i.test(source) &&
+    Object.entries(INSPECTIONS).find(([name]) => value === name || value.startsWith(name + " "));
+  return (preset && [preset.command, "transfer", preset]) ??
+    Object.entries(COMMANDS).find(([name]) => value === name || value.startsWith(name + " ")) ??
+    (inspection ? [inspection[0], inspection[1][0]] : undefined);
 }
 
 /** Детерминированная маршрутизация новых команд до старых Excel-эвристик. */
@@ -123,12 +131,22 @@ function keyOf(row, keys) {
   return JSON.stringify(keys.map(key => text(row[key])));
 }
 
-function indexUnique(table, key) {
+function matchColumns(table, other, step) {
+  if (step.columns === undefined && step.columns2 === undefined) {
+    return [[column(table, step.key)], [column(other, step.key2 ?? step.key)]];
+  }
+  if (step.key !== undefined || step.key2 !== undefined) throw new Error("Используй key и key2 либо columns и columns2.");
+  const left = columns(table, step.columns), right = columns(other, step.columns2 ?? step.columns);
+  if (left.length !== right.length) throw new Error("В columns и columns2 нужно одинаковое число колонок.");
+  return [left, right];
+}
+
+function indexUnique(table, keys) {
   const index = new Map();
   for (const row of table.rows) {
-    if (blank(row[key])) throw new Error(`Пустой ключ «${key}». Заполни ключи перед сопоставлением или сверкой.`);
-    const value = text(row[key]);
-    if (index.has(value)) throw new Error(`Повторный ключ «${value}» в колонке «${key}». Сначала проверь дубли.`);
+    if (keys.some(key => blank(row[key]))) throw new Error(`Пустой ключ в колонках «${keys.join(", ")}». Используй /excel проверить ключ.`);
+    const value = keyOf(row, keys);
+    if (index.has(value)) throw new Error(`Повторный ключ ${value} в колонках «${keys.join(", ")}». Используй /excel проверить ключ.`);
     index.set(value, row);
   }
   return index;
@@ -252,7 +270,7 @@ export function applyTableStep(table, step, sources = []) {
       if (!Array.isArray(value) || !value.length || value.length > 20) throw new Error(`${key} должен содержать от 1 до 20 условий.`);
       continue;
     }
-    const arrayField = ["columns", "required", "numeric", "nonnegative"].includes(key) ||
+    const arrayField = ["columns", "columns2", "required", "numeric", "nonnegative"].includes(key) ||
       ["transfer", "movementSelect", "movementFanout"].includes(step.op) && ["from", "to", "include", "exclude"].includes(key);
     if (arrayField && Array.isArray(value) && value.every(item => typeof item === "string")) continue;
     if (value !== null && !["string", "number", "boolean"].includes(typeof value) || typeof value === "number" && !Number.isFinite(value)) throw new Error(`Параметр ${key} должен быть текстом или простым значением.`);
@@ -301,27 +319,36 @@ export function applyTableStep(table, step, sources = []) {
   }
   case "join": {
     if (sources.length !== 1) throw new Error("Для сопоставления укажи ровно два файла.");
-    const other = sources[0], key = column(table, step.key), key2 = column(other, step.key2 ?? step.key);
-    const how = choice(step.how, "left", ["left", "inner"], "how"), index = indexUnique(other, key2);
-    const mapped = other.headers.filter(header => header !== key2).map(header => [header, headers.includes(header) ? `${header} (2)` : header]);
+    const other = sources[0], [keys, keys2] = matchColumns(table, other, step);
+    const how = choice(step.how, "left", ["left", "inner"], "how"), index = indexUnique(other, keys2);
+    const mapped = other.headers.filter(header => !keys2.includes(header)).map(header => [header, headers.includes(header) ? `${header} (2)` : header]);
     const allHeaders = [...headers, ...mapped.map(([, name]) => name)];
     if (new Set(allHeaders).size !== allHeaders.length) throw new Error("Колонки второго файла конфликтуют с названиями первого. Переименуй их.");
-    result = { headers: allHeaders, rows: rows.filter(row => how === "left" || index.has(text(row[key]))).map(row => {
-      const match = index.get(text(row[key]));
-      return { ...row, ...Object.fromEntries(mapped.map(([header, name]) => [name, match?.[header] ?? ""])) };
+    result = { headers: allHeaders, rows: rows.flatMap(row => {
+      const match = index.get(keyOf(row, keys));
+      return how === "inner" && !match ? [] :
+        [{ ...row, ...Object.fromEntries(mapped.map(([header, name]) => [name, match?.[header] ?? ""])) }];
     }) }; break;
   }
   case "compare": {
     if (sources.length !== 1) throw new Error("Для сверки укажи ровно два файла: старый, новый.");
-    const other = sources[0], key = column(table, step.key), key2 = column(other, step.key);
-    const before = indexUnique(table, key), after = indexUnique(other, key2), changed = [];
-    const allHeaders = [...new Set([...headers, ...other.headers])].filter(header => header !== key && header !== key2);
+    const other = sources[0], [keys, keys2] = matchColumns(table, other, step);
+    const before = indexUnique(table, keys), after = indexUnique(other, keys2), changed = [];
+    const allHeaders = [...new Set([
+      ...headers.filter(header => !keys.includes(header)), ...other.headers.filter(header => !keys2.includes(header))
+    ])];
     for (const [id, old] of before) {
-      const current = after.get(id);
-      if (!current) changed.push({ Ключ: id, Статус: "Удалено", Колонка: "", Было: JSON.stringify(old), Стало: "" });
-      else for (const header of allHeaders) if (text(old[header]) !== text(current[header])) changed.push({ Ключ: id, Статус: "Изменено", Колонка: header, Было: old[header] ?? "", Стало: current[header] ?? "" });
+      const current = after.get(id), label = keys.length === 1 ? text(old[keys[0]]) : id;
+      if (!current) changed.push({ Ключ: label, Статус: "Удалено", Колонка: "", Было: JSON.stringify(old), Стало: "" });
+      else for (const header of allHeaders) {
+        const previousValue = keys.includes(header) ? "" : old[header] ?? "";
+        const currentValue = keys2.includes(header) ? "" : current[header] ?? "";
+        if (text(previousValue) !== text(currentValue)) changed.push({ Ключ: label, Статус: "Изменено", Колонка: header, Было: previousValue, Стало: currentValue });
+      }
     }
-    for (const [id, current] of after) if (!before.has(id)) changed.push({ Ключ: id, Статус: "Добавлено", Колонка: "", Было: "", Стало: JSON.stringify(current) });
+    for (const [id, current] of after) if (!before.has(id)) changed.push({
+      Ключ: keys2.length === 1 ? text(current[keys2[0]]) : id, Статус: "Добавлено", Колонка: "", Было: "", Стало: JSON.stringify(current)
+    });
     result = { headers: ["Ключ", "Статус", "Колонка", "Было", "Стало"], rows: changed }; break;
   }
   case "group": case "pivot": {
@@ -591,7 +618,8 @@ function transfer(table, step) {
   return { headers, rows: planned };
 }
 
-function readTable(file, options, headersOnly = false, book = readSpreadsheetFile(file, { raw: true, cellDates: false })) {
+function readTable(file, options, { headersOnly = false, includeRowNumbers = false } = {}) {
+  const book = readSpreadsheetFile(file, { raw: true, cellDates: false });
   const name = options.sheet ?? book.SheetNames[0];
   if (!book.Sheets[name]) throw new Error(`Лист «${name}» не найден в ${file}.`);
   const sheet = book.Sheets[name];
@@ -607,11 +635,17 @@ function readTable(file, options, headersOnly = false, book = readSpreadsheetFil
   const headers = matrix[start].map(value => text(value).trim());
   if (!headers.length || headers.some(blank) || new Set(headers.map(normalizeHeader)).size !== headers.length) throw new Error("Нужна строка уникальных непустых заголовков. Укажи header=номер для строки с названиями колонок.");
   if (headersOnly) return { headers, sheetName: name, headerRow: firstRow + start + 1 };
-  const rows = matrix.slice(start + 1).filter(row => row.some(value => !blank(value))).map(row => Object.fromEntries(headers.map((header, i) => [header, row[i] ?? ""])));
-  return bounded({ headers, rows, sheetName: name, headerRow: firstRow + start + 1, date1904: Boolean(book.Workbook?.WBProps?.date1904) });
+  const rows = [], rowNumbers = [];
+  for (let index = start + 1; index < matrix.length; index++) {
+    const row = matrix[index];
+    if (!row.some(value => !blank(value))) continue;
+    rows.push(Object.fromEntries(headers.map((header, i) => [header, row[i] ?? ""])));
+    if (includeRowNumbers) rowNumbers.push(firstRow + index + 1);
+  }
+  return bounded({ headers, rows, rowNumbers, sheetName: name, headerRow: firstRow + start + 1, date1904: Boolean(book.Workbook?.WBProps?.date1904) });
 }
 
-function transferArguments(tail) {
+function separateArguments(tail, invalidSyntax) {
   const pattern = /\s*(?:([a-z][a-z0-9_]*)\s*=\s*)?("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\S+)/giy;
   const parameters = [], fileParts = [];
   let end = 0, start = 0;
@@ -628,7 +662,7 @@ function transferArguments(tail) {
   const files = new Set();
   for (const part of fileParts) {
     for (const file of extractSpreadsheetPaths(part)) files.add(file);
-    if (stripSpreadsheetPaths(part)) throw new Error("Задай параметры переноса как from=Т1 to=Т2. Для обычной фразы используй /excel инструкция …");
+    if (stripSpreadsheetPaths(part)) throw new Error(invalidSyntax);
   }
   return { tail: parameters.join(" "), files: [...files] };
 }
@@ -653,8 +687,7 @@ function parsePipeline(tail) {
   throw new Error("Некорректный JSON плана. Проверь кавычки и скобки.");
 }
 
-function parseCommand(query, command, transferInput) {
-  const tail = transferInput?.tail ?? stripSpreadsheetPaths(query.replace(/^\/excel\s*/i, "").slice(command[0].length), { preserveWhitespace: true });
+function parseCommand(tail, command) {
   const step = { op: command[1] }, options = {};
   const pattern = /([a-z][a-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)/gi;
   let cursor = 0;
@@ -816,6 +849,116 @@ async function writeResult(table, steps) {
   return toProjectPath(full);
 }
 
+function inspectValue(value, limit = 120) {
+  const chars = Array.from(text(value));
+  return JSON.stringify(chars.length > limit ? `${chars.slice(0, limit).join("")}…` : value);
+}
+
+function inspectKey(table, names) {
+  const keys = columns(table, names), seen = new Map(), missing = [], repeated = [];
+  let missingCount = 0, repeatedKeys = 0, repeatedRows = 0;
+  for (const [index, row] of table.rows.entries()) {
+    const rowNumber = table.rowNumbers[index];
+    if (keys.some(key => blank(row[key]))) {
+      missingCount++;
+      if (missing.length < 10) missing.push(rowNumber);
+      continue;
+    }
+    const id = keyOf(row, keys), previous = seen.get(id);
+    if (!previous) {
+      seen.set(id, { firstRow: rowNumber, count: 1 });
+      continue;
+    }
+    if (previous.count === 1) {
+      repeatedKeys++;
+      repeatedRows++;
+    }
+    previous.count++;
+    repeatedRows++;
+    if (repeated.length < 10) repeated.push(`${rowNumber} (первое вхождение: ${previous.firstRow})`);
+  }
+  return [
+    `Ключ: ${inspectValue(keys.join(", "))}. Строк данных: ${table.rows.length}.`,
+    `Строк с пустой частью ключа: ${missingCount}. Повторяющихся ключей: ${repeatedKeys} (строк: ${repeatedRows}).`,
+    ...(missing.length ? [`Строки листа с пустым ключом: ${missing.join(", ")}${missingCount > missing.length ? "…" : "."}`] : []),
+    ...(repeated.length ? [`Повторы в строках листа: ${repeated.join(", ")}${repeatedRows - repeatedKeys > repeated.length ? "…" : "."}`] : []),
+    ...(table.rows.length && !missingCount && !repeatedKeys ? ["Ключ заполнен и уникален."] : [])
+  ];
+}
+
+function parsePreviewPage(step) {
+  const limit = step.rows === undefined ? 5 : Number(step.rows);
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error("Параметр rows должен быть целым числом от 1 до 20.");
+  const offset = step.offset === undefined ? 0 : Number(step.offset);
+  if ((step.offset !== undefined && !/^\d+$/.test(step.offset)) || !Number.isInteger(offset) || offset < 0 || offset > LIMIT) {
+    throw new Error(`Параметр offset должен быть целым числом от 0 до ${LIMIT}.`);
+  }
+  return { limit, offset };
+}
+
+function inspectTable(file, command, tail) {
+  const [op, title, fields] = INSPECTIONS[command[0]];
+  const { steps: [step], ...options } = parseCommand(tail, command);
+  if (Object.keys(step).some(key => key !== "op" && !fields.includes(key))) {
+    throw new Error(`Для ${title} допустимы только ${[...fields, "sheet", "header"].join(", ")}.`);
+  }
+  const paging = op === "preview" ? parsePreviewPage(step) : null;
+  const table = readTable(file, options, { headersOnly: op === "headers", includeRowNumbers: op === "keyCheck" });
+  const { headers, rows, sheetName, headerRow } = table;
+  const source = [
+    `Файл: ${JSON.stringify(file)}`,
+    `Лист: ${JSON.stringify(sheetName)}. Строка заголовков: ${headerRow}. Колонок: ${headers.length}.`
+  ];
+  if (op === "headers") {
+    const shown = headers.slice(0, 40);
+    return [...source, ...shown.map((header, index) => `${index + 1}. ${inspectValue(header, 160)}`),
+      ...(shown.length < headers.length ? [`Показаны первые ${shown.length} колонок.`] : [])
+    ].join("\n");
+  }
+  if (op === "keyCheck") return [...source, ...inspectKey(table, step.columns)].join("\n");
+
+  const keys = step.columns === undefined ? headers.slice(0, 10) : columns(table, step.columns);
+  if (keys.length > 10) throw new Error("Укажи до 10 колонок в columns.");
+  const selection = step.columns === undefined && keys.length < headers.length
+    ? [`Показаны первые ${keys.length} колонок из ${headers.length}.`] : [];
+  if (op === "profile") {
+    return [
+      ...source, `Строк данных: ${rows.length}.`,
+      ...keys.map(key => {
+        const values = new Set();
+        let filled = 0;
+        for (const row of rows) {
+          if (blank(row[key])) continue;
+          filled++;
+          values.add(text(row[key]));
+        }
+        return `${inspectValue(key)} — заполнено: ${filled}, пусто: ${rows.length - filled}, разных: ${values.size}.`;
+      }),
+      ...selection
+    ].join("\n");
+  }
+
+  const { limit, offset } = paging;
+  const shown = rows.slice(offset, offset + limit);
+  const selectionArgument = step.columns === undefined ? "" : ` columns=${JSON.stringify(step.columns)}`;
+  const fileArgument = JSON.stringify(toProjectPath(resolveProjectPath(file)));
+  const page = start => `/excel просмотр offset=${start} rows=${limit} sheet=${JSON.stringify(sheetName)} header=${headerRow}${selectionArgument} ${fileArgument}`;
+  return [
+    ...source,
+    offset === 0 ? `Показано первых непустых строк: ${shown.length} из ${rows.length}.` :
+      shown.length ? `Показаны непустые строки: ${offset + 1}–${offset + shown.length} из ${rows.length}.` :
+        `После пропуска ${offset} строк данных больше нет. Всего непустых строк: ${rows.length}.`,
+    ...shown.map((row, index) => `${offset + index + 1}. ${keys.map(key => `${inspectValue(key)}: ${inspectValue(row[key])}`).join("; ")}`),
+    ...(rows.length === 0 ? ["На листе есть заголовки, но нет строк данных."] : []),
+    ...selection,
+    "Длинные названия и значения сокращаются до 120 символов. Исходный файл не изменён.",
+    ...(offset + shown.length < rows.length ? ["Следующая страница:", page(offset + shown.length)] : []),
+    ...(offset > 0 && rows.length > 0 ? [
+      "Предыдущая страница:", page(shown.length ? Math.max(0, offset - limit) : Math.floor((rows.length - 1) / limit) * limit)
+    ] : [])
+  ].join("\n");
+}
+
 /** Полный путь от команды/AI-плана до нового файла, общий для всех интерфейсов. */
 export async function runTableOperation(request) {
   try {
@@ -824,9 +967,14 @@ export async function runTableOperation(request) {
     const tail = request.query.trim().replace(/^\/excel\s*/i, "").slice(command[0].length).trim();
     const ai = ["instruction", "draft"].includes(command[1]), draft = command[1] === "draft";
     if (ai && !tail) return "Опиши, что и между какими складами перенести. Укажи условия, нужный резерв и ограничения.";
-    const transferInput = ["transfer", ...Object.keys(MOVEMENT_FIELDS)].includes(command[1]) ? transferArguments(tail) : null;
+    const inspection = Object.hasOwn(INSPECTIONS, command[0]) ? INSPECTIONS[command[0]] : null;
+    const transfer = ["transfer", ...Object.keys(MOVEMENT_FIELDS)].includes(command[1]);
+    const commandInput = transfer || inspection || ["join", "compare"].includes(command[1]) ?
+      separateArguments(tail, transfer
+        ? "Задай параметры переноса как from=Т1 to=Т2. Для обычной фразы используй /excel инструкция …"
+        : "Разделяй пути и параметры пробелами. Задавай параметры как columns=\"Артикул,Магазин\".") : null;
     const pipeline = command[1] === "pipeline" ? parsePipeline(tail) : null;
-    let files = request.files?.length ? [...request.files] : pipeline?.files ?? transferInput?.files ?? extractSpreadsheetPaths(request.query);
+    let files = request.files?.length ? [...request.files] : pipeline?.files ?? commandInput?.files ?? extractSpreadsheetPaths(request.query);
     if (files.length > 12) throw new Error("Одна задача поддерживает до 12 файлов.");
     if (files.length) {
       for (const file of files) if (!existsInProject(file)) throw new Error(`Файл не найден: ${file}.`);
@@ -838,47 +986,9 @@ export async function runTableOperation(request) {
       if (!files.length) files = sortByRecency(discoverChatFiles(request.chatId)).slice(0, 1);
     }
     if (!files.length) throw new Error("Сначала загрузи Excel/CSV-файл или укажи его путь в команде.");
-    if (command[1] === "preview") {
-      if (files.length !== 1) throw new Error("Для просмотра строк укажи один файл.");
-      const { steps, ...options } = parseCommand(request.query, command);
-      if (Object.keys(steps[0]).some(key => !["op", "rows", "offset"].includes(key))) throw new Error("Для просмотра строк допустимы только rows, offset, sheet и header.");
-      const limit = steps[0].rows === undefined ? 5 : Number(steps[0].rows);
-      if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error("Параметр rows должен быть целым числом от 1 до 20.");
-      const offset = steps[0].offset === undefined ? 0 : Number(steps[0].offset);
-      if (steps[0].offset !== undefined && !/^\d+$/.test(steps[0].offset) || !Number.isInteger(offset) || offset < 0 || offset > LIMIT) throw new Error(`Параметр offset должен быть целым числом от 0 до ${LIMIT}.`);
-      const { headers, rows, sheetName, headerRow } = readTable(files[0], options);
-      const shown = rows.slice(offset, offset + limit), keys = headers.slice(0, 10);
-      const display = value => {
-        const chars = Array.from(text(value));
-        return JSON.stringify(chars.length > 120 ? `${chars.slice(0, 120).join("")}…` : value);
-      };
-      // JSON-разбор восстановит имя; извлечение путей и нормализация пробелов не должны его менять.
-      const sheetArgument = JSON.stringify(sheetName).replace(/\./g, "\\u002e").replace(/ {2,}/g, spaces => "\\u0020".repeat(spaces.length));
-      return [
-        `Файл: ${JSON.stringify(files[0])}`,
-        `Лист: ${JSON.stringify(sheetName)}. Строка заголовков: ${headerRow}. Колонок: ${headers.length}.`,
-        offset === 0 ? `Показано первых непустых строк: ${shown.length} из ${rows.length}.` :
-          shown.length ? `Показаны непустые строки: ${offset + 1}–${offset + shown.length} из ${rows.length}.` :
-            `После пропуска ${offset} строк данных больше нет. Всего непустых строк: ${rows.length}.`,
-        ...shown.map((row, index) => `${offset + index + 1}. ${keys.map(key => `${display(key)}: ${display(row[key])}`).join("; ")}`),
-        ...(rows.length === 0 ? ["На листе есть заголовки, но нет строк данных."] : []),
-        ...(keys.length < headers.length ? [`Показаны первые ${keys.length} колонок из ${headers.length}.`] : []),
-        "Длинные названия и значения сокращаются до 120 символов. Исходный файл не изменён.",
-        ...(offset + shown.length < rows.length ? ["Следующая страница:", `/excel просмотр offset=${offset + shown.length} rows=${limit} sheet=${sheetArgument} header=${headerRow} ${JSON.stringify(files[0])}`] : [])
-      ].join("\n");
-    }
-    if (command[1] === "headers") {
-      if (files.length !== 1) throw new Error("Для просмотра колонок укажи один файл.");
-      const { steps, ...options } = parseCommand(request.query, command);
-      if (Object.keys(steps[0]).length !== 1) throw new Error("Для просмотра колонок допустимы только sheet и header.");
-      const { headers, sheetName, headerRow } = readTable(files[0], options, true);
-      const shown = headers.slice(0, 40);
-      return [
-        `Файл: ${JSON.stringify(files[0])}`,
-        `Лист: ${JSON.stringify(sheetName)}. Строка заголовков: ${headerRow}. Колонок: ${headers.length}.`,
-        ...shown.map((header, index) => `${index + 1}. ${JSON.stringify(header.length > 160 ? `${header.slice(0, 160)}…` : header)}`),
-        ...(shown.length < headers.length ? [`Показаны первые ${shown.length} колонок.`] : [])
-      ].join("\n");
+    if (inspection) {
+      if (files.length !== 1) throw new Error(`Для ${inspection[1]} укажи один файл.`);
+      return inspectTable(files[0], command, commandInput.tail);
     }
     let plan;
     if (ai) {
@@ -893,7 +1003,7 @@ export async function runTableOperation(request) {
         if (draft) return "Нужно уточнение. " + clarification;
         throw new Error(clarification);
       }
-    } else plan = pipeline ? pipeline.plan : parseCommand(request.query, command, transferInput);
+    } else plan = pipeline ? pipeline.plan : parseCommand(commandInput?.tail ?? stripSpreadsheetPaths(tail, { preserveWhitespace: true }), command);
     const acrossSheets = command[2]?.inputMode === "sheets";
     const planKeys = acrossSheets ? ["steps", "sheet", "header", "tosheet", "toheader"] : ["steps", "sheet", "header", "inputs"];
     if (pipeline) planKeys.push("fingerprints");

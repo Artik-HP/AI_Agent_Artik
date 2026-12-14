@@ -266,7 +266,7 @@ export function loadWorkbooks(filePaths, options = {}) {
 }
 
 /**
- * @param {[number, number][]} spans
+ * @param {[number, number, string][]} spans
  * @param {number} start
  * @param {number} end
  * @returns {boolean}
@@ -278,22 +278,20 @@ function overlapsSpan(spans, start, end) {
 }
 
 /**
- * @param {Set<string>} result
- * @param {[number, number][]} spans
+ * @param {[number, number, string][]} spans
  * @param {string} filePath
  * @param {number} start
  * @param {number} end
  * @returns {void}
  */
-function addSpreadsheetPath(result, spans, filePath, start, end) {
+function addSpreadsheetPath(spans, filePath, start, end) {
   const normalizedPath = String(filePath || "").trim();
 
   if (!normalizedPath || overlapsSpan(spans, start, end)) {
     return;
   }
 
-  result.add(normalizedPath);
-  spans.push([start, end]);
+  spans.push([start, end, normalizedPath]);
 }
 
 /**
@@ -302,8 +300,7 @@ function addSpreadsheetPath(result, spans, filePath, start, end) {
  */
 export function extractSpreadsheetPaths(text) {
   const value = String(text || "");
-  const result = new Set();
-  const spans = /** @type {[number, number][]} */ ([]);
+  const spans = /** @type {[number, number, string][]} */ ([]);
   const quotedPattern = new RegExp(
     `"([^"]+\\.${SPREADSHEET_EXTENSION_PATTERN})"`,
     "giu"
@@ -320,7 +317,6 @@ export function extractSpreadsheetPaths(text) {
 
   while (match) {
     addSpreadsheetPath(
-      result,
       spans,
       match[1],
       match.index,
@@ -333,7 +329,6 @@ export function extractSpreadsheetPaths(text) {
 
   while (match) {
     addSpreadsheetPath(
-      result,
       spans,
       match[1],
       match.index,
@@ -346,7 +341,6 @@ export function extractSpreadsheetPaths(text) {
 
   while (match) {
     addSpreadsheetPath(
-      result,
       spans,
       match[1],
       match.index,
@@ -355,7 +349,7 @@ export function extractSpreadsheetPaths(text) {
     match = barePattern.exec(value);
   }
 
-  return [...result];
+  return [...new Set(spans.sort(([left], [right]) => left - right).map(([, , file]) => file))];
 }
 
 /**

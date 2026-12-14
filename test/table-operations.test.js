@@ -95,6 +95,41 @@ test("comparison distinguishes additions removals and cell changes", () => {
   assert.deepEqual(applyTableStep(before, { op: "compare", key: "id" }, [after]).rows.map(row => row.Статус), ["Изменено", "Удалено", "Добавлено"]);
 });
 
+test("lookup and comparison use ordered composite keys and preserve existing single-column output", async () => {
+  const other = {
+    headers: ["Код.csv", "Точка", "Остаток"],
+    rows: [
+      { "Код.csv": "0001", Точка: "Т1", Остаток: 11 },
+      { "Код.csv": "0001", Точка: "Т2", Остаток: 0 },
+      { "Код.csv": "0002", Точка: "Т1", Остаток: 4 },
+      { "Код.csv": "0003", Точка: "Т3", Остаток: 2 }
+    ]
+  };
+  const first = fixture("сверка-старая"), second = fixture("сверка новая", other);
+  const agent = new Agent("composite-keys");
+  const keys = 'columns="Артикул,Магазин" columns2="Код.csv,Точка"';
+  const compared = resultRows(await agent.process(`/excel сверить файлы ${keys} ${first} "${second}"`));
+  assert.deepEqual(compared.filter(row => row.Колонка === "Остаток").map(row => [row.Ключ, row.Было, row.Стало]), [
+    ['["0001","Т1"]', 10, 11]
+  ]);
+  assert.deepEqual(compared.filter(row => row.Статус !== "Изменено").map(row => [row.Ключ, row.Статус]), [
+    ['["0002","Т3"]', "Удалено"], ['["0003","Т3"]', "Добавлено"]
+  ]);
+  const joined = resultRows(await agent.process(`/excel сопоставить ${keys} "${first}" "${second}"`));
+  assert.deepEqual(joined.map(row => row["Остаток (2)"]), [11, 0, 4, ""]);
+  assert.ok(joined.every(row => !Object.hasOwn(row, "Код.csv") && !Object.hasOwn(row, "Точка")));
+  const inner = applyTableStep(table, { op: "join", columns: ["Артикул", "Магазин"], columns2: ["Код.csv", "Точка"], how: "inner" }, [other]);
+  assert.equal(inner.rows.length, 3);
+  assert.throws(() => applyTableStep(table, { op: "join", columns: "Артикул,Магазин", columns2: "Точка" }, [other]), /одинаковое число/);
+  assert.throws(() => applyTableStep(table, { op: "join", key: "Артикул", columns: "Артикул,Магазин" }, [other]), /либо columns/);
+  assert.throws(() => applyTableStep(table, { op: "compare", columns: "Артикул", columns2: "Код.csv" }, [other]), /Повторный ключ/);
+  const before = { headers: ["ID", "Цена"], rows: [{ ID: "0001", Цена: 1 }] };
+  const after = { headers: ["Код", "Цена"], rows: [{ Код: "0001", Цена: 2 }] };
+  assert.deepEqual(applyTableStep(before, { op: "compare", key: "ID", key2: "Код" }, [after]).rows, [
+    { Ключ: "0001", Статус: "Изменено", Колонка: "Цена", Было: 1, Стало: 2 }
+  ]);
+});
+
 test("group pivot unpivot and ABC calculate from real numeric values", () => {
   const group = apply({ op: "group", columns: "Артикул", value: "Остаток", agg: "sum" });
   assert.deepEqual(group.rows.map(row => row.Итог), [10, 6]);

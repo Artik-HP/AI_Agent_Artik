@@ -189,6 +189,13 @@ test("Telegram previews the next page of an uploaded table without a model reque
   await message({ text: next });
   assert.match(replies.at(-1), /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Артикул": "A2"; "Остаток": "0"/);
   assert.ok(!replies.at(-1).includes("Следующая страница:"));
+  const back = replies.at(-1).match(/Предыдущая страница:\n([^\n]+)/)?.[1];
+  await message({ text: back });
+  assert.match(replies.at(-1), /1\. "Артикул": "A1"; "Остаток": "1"/);
+  await message({ text: '/excel профиль данных columns="Остаток"' });
+  assert.match(replies.at(-1), /"Остаток" — заполнено: 2, пусто: 0, разных: 2/);
+  await message({ text: '/excel проверить ключ columns="Артикул"' });
+  assert.match(replies.at(-1), /Ключ заполнен и уникален/);
 });
 
 test("long speech transcripts are split before sending to Telegram", async t => {
