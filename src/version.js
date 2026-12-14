@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import packageInfo from "../package.json" with { type: "json" };
@@ -77,7 +78,9 @@ function readNewestSourceTime() {
 }
 
 /**
- * Строка вида «v1.1.0, 2b707d3, файлы от 2026-09-05 08:41, запущен 09:35». Считается
+ * Строка вида «v1.1.0, 2b707d3, файлы от 2026-09-05 08:41, запущен 09:35,
+ * хост srv1, папка /opt/ai-agent-artik, PID 1234». Хост, папка и PID отвечают
+ * на вопрос «где работает эта копия», когда бот случайно запущен дважды. Считается
  * один раз за процесс: она описывает код, с которым процесс стартовал, а не
  * то, что лежит на диске сейчас.
  * @returns {string}
@@ -96,7 +99,10 @@ export function describeRunningCode() {
     `v${packageInfo.version}`,
     readCommit(),
     newestSource && `файлы от ${newestSource}`,
-    `запущен ${started}`
+    `запущен ${started}`,
+    `хост ${os.hostname()}`,
+    `папка ${PROJECT_ROOT}`,
+    `PID ${process.pid}`
   ].filter(Boolean);
 
   cached = parts.join(", ");

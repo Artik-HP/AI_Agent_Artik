@@ -47,7 +47,7 @@ test("CLI previews CSV rows without an API key or output files", async () => {
   assert.match(result.output, /Показаны непустые строки: 2–2 из 2\.[^]*2\. "Артикул": "A2"; "Остаток": "5"/);
   assert.match(result.output, /"Остаток" — заполнено: 2, пусто: 0, разных: 2/);
   assert.match(result.output, /Ключ заполнен и уникален/);
-  assert.match(result.output, /Код: v\d+\.\d+\.\d+/);
+  assert.match(result.output, /Код: v\d+\.\d+\.\d+.*, хост \S+, папка .+, PID \d+/);
   assert.equal(fs.existsSync("exports"), false);
 });
 
