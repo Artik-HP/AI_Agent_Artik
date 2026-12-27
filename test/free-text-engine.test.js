@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
 import xlsx from "xlsx";
-import Agent, { looksLikeTableTask } from "../src/agent.js";
+import Agent, { continuesTableTask, looksLikeTableTask } from "../src/agent.js";
 import * as memory from "../src/memory.js";
 import { askModel } from "../src/model.js";
 import { applyEditPlan } from "../src/tools/excel/editor.js";
 import { applyTableStep } from "../src/tools/excel/tableOperations.js";
+import { parseTablePhrase } from "../src/tools/excel/tablePhrase.js";
 import { isTransferPhrase, parseTransferPhrase } from "../src/tools/excel/transferPhrase.js";
 import { getDocumentReply } from "../src/utils/replyFiles.js";
 
@@ -223,8 +224,8 @@ test("a question with a condition filters rows instead of planning a transfer", 
 });
 
 test("table wording is routed only for table tasks", () => {
-  for (const phrase of ["какие товары заканчиваются, остаток меньше 3", "отсортируй товары по цене", "удали дубли по артикулу", "теперь посчитай остатки по магазинам", "объедини таблицы"]) assert.ok(looksLikeTableTask(phrase), phrase);
-  for (const phrase of ["какой магазин лучше", "отсортируй массив строк", "напиши функцию для таблицы", "как посчитать остаток от деления", "сделай сайт магазина на html", "расскажи про магазин"]) assert.equal(looksLikeTableTask(phrase), false, phrase);
+  for (const phrase of ["топ 5 товаров по продажам", "сколько всего остатков", "какие товары заканчиваются, остаток меньше 3", "отсортируй товары по цене", "удали дубли по артикулу", "теперь посчитай остатки по магазинам", "объедини таблицы"]) assert.ok(looksLikeTableTask(phrase), phrase);
+  for (const phrase of ["какой магазин лучше", "топ 5 фильмов", "сколько весит товар", "отсортируй массив строк", "напиши функцию для таблицы", "как посчитать остаток от деления", "сделай сайт магазина на html", "расскажи про магазин"]) assert.equal(looksLikeTableTask(phrase), false, phrase);
 });
 
 test("temporary model failures are retried once", async t => {
@@ -236,4 +237,86 @@ test("temporary model failures are retried once", async t => {
     : { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "ок" } }] }) });
   assert.equal(await askModel([], "test"), "ок");
   assert.equal(calls, 2);
+});
+
+test("table phrases are parsed locally only when every word is understood", () => {
+  const table = { headers: ["Артикул", "Магазин", "Остаток", "Продажи", "Цена", "Бренд"], numeric: new Set(["Остаток", "Продажи", "Цена"]) };
+  const parse = phrase => parseTablePhrase(phrase, table);
+  assert.deepEqual(parse("посчитай продажи по магазинам и покажи топ 3"), [
+    { op: "group", value: ["Продажи"], columns: ["Магазин"], agg: "sum" },
+    { op: "sort", column: "Продажи", type: "number", order: "desc", limit: 3 }
+  ]);
+  assert.deepEqual(parse("какие товары заканчиваются, остаток меньше 3"), [{ op: "filter", where: [{ column: "Остаток", operator: "<", value: 3 }] }]);
+  // Условие изменения не должно выбрасывать остальные строки.
+  assert.deepEqual(parse("снизь цену на 5,5% где остаток не меньше 10"), [{
+    op: "calculate", name: "Цена", left: "Цена", operator: "*", right: 0.945, round: 2, overwrite: "yes",
+    where: [{ column: "Остаток", operator: ">=", value: 10 }]
+  }]);
+  for (const phrase of [
+    "удали строки где остаток меньше 3", "отсортируй по цене кроме т1", "посчитай остатки по магазинам без т1",
+    "остаток больше 3 или продажи меньше 2", "покажи новинки где остаток больше 3", "покажи остатки", "по убыванию",
+    "посчитай остатки и продажи по магазинам и покажи топ 3", "посчитай бренды по магазинам"
+  ]) assert.equal(parse(phrase), null, phrase);
+});
+
+test("without AI ordinary table tasks answer in the chat and can be continued", async () => {
+  const agent = await chat("local", book("local", STOCK));
+  const totals = await agent.process("посчитай остатки по магазинам");
+  assert.match(totals, /встроенный движок[^]*1\. Т1 · 21\n2\. Т2 · 1\n3\. Т3 · 5[^]*сумма · Остаток · по Магазин/);
+  const sorted = await agent.process("теперь отсортируй по остатку по убыванию");
+  assert.deepEqual(rowsOf(sorted).map(row => row.Остаток), [21, 5, 1]);
+  assert.match(sorted, /Источники\nexports\//);
+  // Колонки «Продажи» в прошлом итоге нет — берётся исходный файл.
+  assert.deepEqual(rowsOf(await agent.process("теперь посчитай продажи по магазинам")).map(row => row.Продажи), [3, 10, 7]);
+  assert.match(await agent.process("сколько всего остатков в таблице"), /Ответ\nОстаток: 27/);
+  assert.match(await agent.process("отсортируй товары по важности"), /Без AI понимаю/);
+});
+
+test("the model gets the previous task and result headers, but not rows", async t => {
+  const sent = mockModel(t,
+    { steps: [{ op: "group", columns: "Магазин", value: "Остаток" }] },
+    { inputs: [{ file: 2 }], steps: [{ op: "sort", column: "Итог", type: "number", order: "desc", limit: 1 }] }
+  );
+  const agent = await chat("previous", book("previous", STOCK));
+  await agent.process("посчитай остатки по магазинам");
+  assert.match(await agent.process("а теперь только топ 1"), /Магазин: Т1\nИтог: 21/);
+  const request = JSON.parse(sent[1][1].content);
+  assert.equal(request.previousTask, "посчитай остатки по магазинам");
+  assert.deepEqual(request.files.map(file => Boolean(file.previousResult)), [false, true]);
+  assert.ok(!JSON.stringify(sent).includes("SO2"));
+});
+
+test("AI plans find values in another case, explain misses and survive blanks", async t => {
+  const rows = [["Артикул", "Бренд", "Остаток", "Продажи"], ["A1", "PJUR", 10, 0], ["A2", "Pjur", 6, 2], ["A3", "Durex", 4, ""]];
+  const sent = mockModel(t,
+    { steps: [{ op: "filter", column: "Бренд", value: "pjur" }] },
+    { steps: [{ op: "filter", column: "Бренд", value: "дюрекс" }] },
+    { steps: [{ op: "filter", column: "Бренд", value: "durexx" }] },
+    { steps: [{ op: "calculate", name: "Запас", left: "Остаток", operator: "/", right: "Продажи" }] },
+    { steps: [{ op: "group", value: "Продажи" }] }
+  );
+  const agent = await chat("values", book("values", rows));
+  const ask = async phrase => { agent.lastExcelFile = null; return agent.process("/excel инструкция " + phrase); };
+  assert.equal(rowsOf(await ask("покажи бренд pjur")).length, 2);
+  assert.match(await ask("покажи бренд дюрекс"), /нет значения «дюрекс»\.\n[^]*не подошла ни одна строка/);
+  assert.match(await ask("покажи бренд durexx"), /Похожие: Durex/);
+  const ratio = await ask("раздели остаток на продажи");
+  assert.deepEqual(rowsOf(ratio).map(row => row.Запас), ["", 3, ""]);
+  assert.match(ratio, /Строк без расчёта[^\n]*: 2\./);
+  assert.match(await ask("сколько всего продаж"), /Пустые ячейки не учтены в расчёте: 1\.[^]*Итог: 2/);
+  assert.ok(!JSON.stringify(sent).includes("PJUR"));
+});
+
+test("ready-made commands keep strict blanks and exact values", () => {
+  const table = { headers: ["Бренд", "Остаток"], rows: [{ Бренд: "PJUR", Остаток: "" }, { Бренд: "PJUR", Остаток: 2 }] };
+  assert.throws(() => applyTableStep(table, { op: "group", columns: "Бренд", value: "Остаток" }), /Ожидалось число/);
+  assert.throws(() => applyTableStep(table, { op: "calculate", name: "X", left: 1, operator: "/", right: "Остаток" }), /Ожидалось число/);
+  assert.equal(applyTableStep(table, { op: "filter", column: "Бренд", value: "pjur" }).rows.length, 0);
+  assert.deepEqual(applyTableStep(table, { op: "group", value: "Бренд", agg: "unique" }).rows, [{ Итог: 1 }]);
+  assert.deepEqual(applyTableStep({ headers: ["A"], rows: [] }, { op: "group", agg: "count" }).rows, [{ Итог: 0 }]);
+});
+
+test("continuations capture only table wording", () => {
+  for (const phrase of ["теперь по убыванию", "теперь оставь только самый дорогой", "а теперь топ 3", "из них только т1 и магазин т2", "ещё удали дубли"]) assert.ok(continuesTableTask(phrase), phrase);
+  for (const phrase of ["теперь расскажи про магазин", "теперь посчитай 2+2", "ещё одну картинку", "по убыванию", "теперь напиши код сортировки товаров"]) assert.equal(continuesTableTask(phrase), false, phrase);
 });

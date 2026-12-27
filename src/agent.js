@@ -158,9 +158,21 @@ export function looksLikeTableTask(lower) {
   // Вопрос с числовым условием по колонке: «какие товары заканчиваются, остаток меньше 3».
   if (/^(?:как(?:ие|ой|ая|ое)|сколько|где|что)\s/u.test(lower) &&
       /(?:остат|продаж|цен[аыу]?(?=\s)|количеств|кол-во)[\p{L}]*\s+(?:меньше|менее|больше|более|не меньше|не больше|равн[\p{L}]*|от|до)\s+\d/u.test(lower)) return true;
+  if (/^(?:покажи\s+|дай\s+)?топ[\s-]*\d+\s[^]*по\s+(?:продаж|остат|цен|выручк|количеств)/u.test(lower)) return true;
+  if (/^сколько\s[^]*(?:остат|продаж|товар|артикул)/u.test(lower) && /всего|таблиц|файл|магазин|склад|точк/u.test(lower)) return true;
   return /^(?:(?:пожалуйста|а|и|теперь|можешь|нужно|надо)[,\s]+)*(?:отсортир|сортир|отфильтр|отбер|выбер|сгруппир|объедин|сопостав|сравни|сверь|сверить|посчита|подсчита|рассчита|раздел|разбе|удали|убер|добавь|переимену|замени|заполни|очист|округли|подними|увелич|уменьш|снизь|покажи|выведи|выгрузи|составь|сделай|собери|найди|постро)[\p{L}]*(?=\s)/u.test(lower) &&
     /таблиц|excel|csv|колон[кц]|столб|строк[аиу]?(?=\s|$)|дубл|остат|артикул|магазин|склад|товар|цен[ауые]|прода[жн]|выручк|категори|сводн|abc/u.test(lower) &&
     !/код[а-я]*(?=\s|$)|функци|скрипт|html|css|javascript|sql|массив|регуляр|интернет|новост|видео|картинк|рецепт|проект|https?:/u.test(lower);
+}
+
+/**
+ * Короткое продолжение сразу после результата Excel: «теперь по убыванию», «из них топ 3».
+ * @param {string} lower
+ */
+export function continuesTableTask(lower) {
+  return /^(?:(?:а|и)\s+)?(?:теперь|потом|затем|ещё|еще|(?:из|среди)\s+них)(?=[\s,])/u.test(lower) &&
+    /убыван|возрастан|сам(?:ый|ая|ое|ые|ых)\s|(?:^|\s)топ[\s-]*\d|магазин|склад|точк|артикул|товар|остат|продаж|цен[ауые]|категори|колон|столб|строк|дубл|итог/u.test(lower) &&
+    !/расскажи|объясни|напиши|нарисуй|почему|зачем|функци|скрипт|код(?=\s|$)/u.test(lower);
 }
 
 /** Ответ на черновик переноса. */
@@ -571,6 +583,10 @@ constructor(chatId = "default") {
   this.excelDraft = null;
   /** Последняя книга, которую бот сделал в этом чате. */
   this.lastExcelFile = null;
+  /** Задача, которая создала lastExcelFile: контекст для «теперь…». */
+  this.lastExcelTask = "";
+  /** Прошлый ответ был результатом Excel, и короткое «теперь по убыванию» относится к нему. */
+  this.excelTurn = false;
 }
 
   /**
@@ -593,6 +609,9 @@ constructor(chatId = "default") {
     }
 
     if (lower !== "/remember") this.lastUserMessage = text;
+
+    const afterExcel = this.excelTurn;
+    this.excelTurn = false;
 
     const draftAnswer = await this.answerDraft(text, lower);
     if (draftAnswer !== null) return draftAnswer;
@@ -810,6 +829,11 @@ if (shouldAnalyzeCodebase(lower)) {
   );
 }
 
+// «Теперь оставь только самый дорогой» старый фильтр искал бы в названиях.
+if (afterExcel && continuesTableTask(lower) && /убыван|возрастан|топ[\s-]*\d|сам(?:ый|ая|ое|ые|ых)\s/u.test(lower) && !isTransferPhrase(lower)) {
+  return this.runExcel(`/excel инструкция ${text}`);
+}
+
 if (shouldUseExcelTool(lower)) {
   return this.runExcel(text);
 }
@@ -823,6 +847,10 @@ if (shouldUseProjectManager(lower)) {
 
 if (looksLikeTableTask(lower) && await this.hasSpreadsheet(text)) {
   return this.runExcel(text);
+}
+
+if (afterExcel && continuesTableTask(lower)) {
+  return this.runExcel(`/excel инструкция ${text}`);
 }
 
 if (lower.startsWith("/agent ")) {
@@ -975,14 +1003,19 @@ return await analyzeResults(
     const answer = String(await tools.excel.run({
       query: this.addLastResult(query, memories),
       memories,
-      chatId: this.chatId
+      chatId: this.chatId,
+      previous: this.previousResult(memories)
     }));
     const document = getDocumentReply(answer);
-    if (document) this.lastExcelFile = toProjectPath(document.filePath);
 
     const [, mode, task] = query.replace(/^\/excel\s+/i, "").match(/^(план переноса|инструкция)?\s*([^]*)$/i);
     const draft = getDraftReply(answer);
     const kind = mode?.toLowerCase() ?? (draft || isTransferPhrase(task) || hasDescribedTransfer(task) ? "план переноса" : "инструкция");
+    if (document) {
+      this.lastExcelFile = toProjectPath(document.filePath);
+      this.lastExcelTask = task;
+      this.excelTurn = true;
+    }
     this.excelDraft = draft || answer.startsWith("Нужно уточнение. ")
       ? { task, command: draft?.command ?? null, kind } : null;
     return answer;
@@ -1013,6 +1046,17 @@ return await analyzeResults(
       return null;
     }
     return this.runExcel(`/excel ${draft.kind} ${draft.task}\nУточнение: ${text}`);
+  }
+
+  /**
+   * Прошлый результат для движка. Загрузка новее него начинает новую работу.
+   * @param {string[]} memories
+   */
+  previousResult(memories) {
+    const file = this.lastExcelFile;
+    if (!file || !existsInProject(file)) return null;
+    const uploads = memories.flatMap(item => extractSpreadsheetPaths(item)).filter(existsInProject);
+    return sortByRecency([file, ...uploads])[0] === file ? { file, task: this.lastExcelTask } : null;
   }
 
   /** @param {string} text */

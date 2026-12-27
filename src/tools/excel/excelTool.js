@@ -58,6 +58,7 @@ import { runEdit } from "./editor.js";
 import { discoverChatFiles, discoverUploadedFiles, normalizeInput } from "./shared.js";
 import { hasTableOperation, runTableOperation } from "./tableOperations.js";
 import { TABLE_HELP, TRANSFER_HELP } from "./operationCatalog.js";
+import { isTablePhrase } from "./tablePhrase.js";
 import { isTransferPhrase } from "./transferPhrase.js";
 
 const HELP_TEXT = [
@@ -553,7 +554,7 @@ export async function runExcelTool(input) {
     // Готовой команды нет. Осмысленную фразу разбирает AI вместе с движком:
     // перенос сначала показывает черновик, остальное сразу даёт новый файл.
     if (isTransferPhrase(intent)) return runTableOperation({ ...request, query: "/excel план переноса " + query });
-    if (process.env.OPENROUTER_API_KEY && intent.split(/\s+/).length >= 3) {
+    if ((process.env.OPENROUTER_API_KEY || isTablePhrase(intent)) && intent.split(/\s+/).length >= 3) {
       return runTableOperation({ ...request, query: "/excel инструкция " + query });
     }
     return "Не распознал операцию с таблицей. Команды и примеры: /excel помощь. Для задачи своими словами: /excel инструкция …";

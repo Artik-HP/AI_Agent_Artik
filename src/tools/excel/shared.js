@@ -67,7 +67,9 @@ export function normalizeInput(input) {
       memories: Array.isArray(record.memories) ? record.memories.map(String) : [],
       files: Array.isArray(record.files) ? record.files.map(String) : [],
       outDir: record.outDir ? String(record.outDir) : null,
-      chatId: record.chatId ? String(record.chatId) : null
+      chatId: record.chatId ? String(record.chatId) : null,
+      // Прошлый результат чата: движок таблиц берёт его для «теперь…».
+      ...(record.previous ? { previous: /** @type {{ file: string, task: string }} */ (record.previous) } : {})
     };
   }
 
