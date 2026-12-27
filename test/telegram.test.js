@@ -251,3 +251,38 @@ test("Telegram reports failed edits and allows a successful retry without losing
   await send("calc 2+2");
   assert.equal(replies.at(-1), "4");
 });
+
+test("a transfer draft is confirmed with a button and stale buttons do nothing", async t => {
+  delete process.env.OPENROUTER_API_KEY;
+  const calls = [];
+  t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
+    calls.push({ method, payload });
+    if (method === "getFile") return { file_path: "stock.csv" };
+    return { message_id: calls.length, chat: { id: payload.chat_id }, text: payload.text };
+  });
+  t.mock.method(globalThis, "fetch", async () => ({
+    ok: true, arrayBuffer: async () => Buffer.from("Артикул,Магазин,Остаток\nA1,Т1,9\nA1,Т2,1\n")
+  }));
+  const bot = createTelegramBot("123:test");
+  bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+  let seq = 50000;
+  const from = { id: 791, is_bot: false, first_name: "Test" }, chat = { id: 791, type: "private" };
+  const message = fields => bot.handleUpdate({ update_id: ++seq, message: {
+    message_id: seq, date: 1791586800, from, chat, ...fields
+  } });
+  const press = data => bot.handleUpdate({ update_id: ++seq, callback_query: {
+    id: String(seq), from, chat_instance: "test", data,
+    message: { message_id: 1, date: 1791586800, chat, text: "draft" }
+  } });
+  const documents = () => calls.filter(call => call.method === "sendDocument").length;
+  await message({ document: { file_id: "stock", file_unique_id: "stock", file_name: "остатки.csv" } });
+  await message({ text: "перекинь с Т1 на Т2, оставь 2, пополни до 5" });
+  const button = calls.findLast(call => call.payload.reply_markup?.inline_keyboard)?.payload.reply_markup.inline_keyboard.flat()
+    .find(item => item.callback_data?.startsWith("draft:"));
+  assert.ok(button, JSON.stringify(calls.at(-1)));
+  assert.ok(!calls.some(call => /цепочка \{/.test(call.payload.text || "")));
+  await press("draft:0000000000000000");
+  assert.equal(documents(), 0);
+  await press(button.callback_data);
+  assert.equal(documents(), 1);
+});

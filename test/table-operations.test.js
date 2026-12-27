@@ -334,7 +334,7 @@ test("natural transfer drafts infer sheets and headers, run no export until appl
   const call = t.mock.method(globalThis, "fetch", async (_url, options) => {
     const sent = JSON.parse(options.body);
     assert.equal(sent.model, "spreadsheet-planner");
-    const metadata = JSON.parse(sent.messages.at(-1).content);
+    const metadata = JSON.parse(sent.messages[1].content);
     assert.deepEqual(metadata.files[0].sheets[1].headers, [{ row: 3, columns: ["Артикул", "Магазин", "Остаток", "Продажи"] }]);
     assert.ok(!JSON.stringify(metadata.files).includes("0001"));
     return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(response) } }] }) };

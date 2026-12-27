@@ -12,7 +12,7 @@ import {
 import { editImage, formatImageResult } from "./tools/drawImage.js";
 import { splitMessage }
   from "./utils/splitMessage.js";
-import { getDocumentReply, getImageReply } from "./utils/replyFiles.js";
+import { getDocumentReply, getDraftReply, getImageReply } from "./utils/replyFiles.js";
 import { dataPath, dataRoot } from "./utils/dataDir.js";
 import { sanitizeFileName } from "./utils/fileNames.js";
 import { logError, logInfo } from "./utils/logger.js";
@@ -95,6 +95,12 @@ export const CRITERIA_PRESETS = [
 
 /** Префикс callback_data кнопок Excel-меню. Ограничение Telegram — 64 байта. */
 const EXCEL_PREFIX = "xl:";
+
+/** Кнопка подтверждения черновика; дальше идёт отпечаток его команды. */
+const DRAFT_PREFIX = "draft:";
+
+/** @param {string} command */
+const draftId = command => crypto.createHash("sha256").update(command).digest("hex").slice(0, 16);
 
 /**
  * Всё, что бот умеет делать с Excel, одним списком: подпись кнопки и фраза,
@@ -465,6 +471,17 @@ function isTransientNetworkError(error) {
  * @param {string} answer
  */
 async function replyAgentAnswer(ctx, answer) {
+  const draft = getDraftReply(answer);
+
+  if (draft) {
+    // JSON-команда занимает экран и человеку не нужна: её заменяет кнопка.
+    await replyInParts(ctx, draft.text);
+    await ctx.reply("Создать Excel по этому плану?", Markup.inlineKeyboard([
+      [Markup.button.callback("Создать Excel", DRAFT_PREFIX + draftId(draft.command))]
+    ]));
+    return;
+  }
+
   const documentReply = getDocumentReply(answer);
 
   if (documentReply) {
@@ -813,6 +830,28 @@ async function handleExcelAction(ctx) {
 }
 
 /**
+ * Кнопка под черновиком. Старая кнопка не должна запускать более новый план,
+ * поэтому отпечаток сверяется с черновиком, который ждёт ответа.
+ * @param {import("telegraf").Context} ctx
+ */
+async function handleDraftAction(ctx) {
+  try {
+    const agent = getAgent(ctx.chat?.id);
+    const command = agent.excelDraft?.command;
+
+    if (!command || draftId(command) !== String(/** @type {any} */ (ctx).match?.[1] || "")) {
+      await ctx.answerCbQuery("Этот черновик уже неактуален. Опиши перенос ещё раз.");
+      return;
+    }
+
+    await ctx.answerCbQuery("Создаю файл...");
+    await replyAgentAnswer(ctx, await agent.process(command));
+  } catch (error) {
+    await handleTelegramError(ctx, error);
+  }
+}
+
+/**
  * Кнопка «Перенос по условию»: показывает второй ряд кнопок с готовыми
  * порогами. Одной кнопкой произвольный порог не передать, поэтому меню
  * двухуровневое, а редкие условия пользователь пишет текстом.
@@ -1071,6 +1110,7 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
 
   bot.action(new RegExp(`^${CRITERIA_PREFIX}(.+)$`), handleCriteriaPresetAction);
   bot.action(new RegExp(`^${EXCEL_PREFIX}(.+)$`), handleExcelAction);
+  bot.action(new RegExp(`^${DRAFT_PREFIX}([0-9a-f]{16})$`), handleDraftAction);
   bot.action(new RegExp(`^${WEBSEARCH_PREFIX}(.+)$`), handleWebSearchExampleAction);
   bot.on("text", handleTextMessage);
   bot.on("voice", handleSpeechMessage);

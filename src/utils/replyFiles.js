@@ -59,3 +59,15 @@ export function getDocumentReply(answer) {
       .slice(0, 1000)
   };
 }
+
+/**
+ * Черновик переноса: текст для человека отдельно от длинной JSON-команды.
+ * @param {string} answer
+ * @returns {{text: string, command: string}|null}
+ */
+export function getDraftReply(answer) {
+  const match = answer.startsWith("Проверил черновик на загруженных данных.") &&
+    answer.match(/\nКоманда для создания файла\n(\/excel цепочка [^\r\n]+)$/);
+
+  return match ? { text: answer.slice(0, match.index), command: match[1] } : null;
+}

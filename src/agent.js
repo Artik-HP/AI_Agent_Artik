@@ -21,6 +21,12 @@ import { hasSheetIntent } from "./tools/excel/sheets.js";
 import { hasDescribedTransfer, shouldEditExcel } from "./tools/excel/excelTool.js";
 import { shouldTransferOpeningStock } from "./tools/excel/openingStockTransfer.js";
 import { hasTableOperation } from "./tools/excel/tableOperations.js";
+import { isTransferPhrase } from "./tools/excel/transferPhrase.js";
+import { MOVEMENT_ACTIONS } from "./tools/excel/operationCatalog.js";
+import { MOVEMENT_MULTI } from "./tools/excel/movementOperations.js";
+import { existsInProject, extractSpreadsheetPaths, sortByRecency, toProjectPath } from "./tools/excel/reader.js";
+import { discoverChatFiles, discoverUploadedFiles } from "./tools/excel/shared.js";
+import { getDocumentReply, getDraftReply } from "./utils/replyFiles.js";
 import { drawImage, editImage, formatImageResult } from "./tools/drawImage.js";
 const MODELS = {
   default: process.env.MODEL_DEFAULT || process.env.OPENROUTER_MODEL,
@@ -73,6 +79,7 @@ export function shouldUseExcelTool(lower) {
     lower.startsWith("/excel ") ||
     hasTableOperation(lower) ||
     hasDescribedTransfer(lower) ||
+    isTransferPhrase(lower) ||
     lower === "/purchase-order" ||
     lower.startsWith("/purchase-order ") ||
     shouldTransferOpeningStock(lower) ||
@@ -139,6 +146,33 @@ export function shouldUseExcelTool(lower) {
     )
   );
 }
+
+/**
+ * Просьба обработать таблицу обычными словами: «отсортируй товары по цене»,
+ * «посчитай остатки по магазинам». Проверяется, только если в чате есть
+ * загруженная таблица, — иначе те же слова чаще относятся к коду или тексту.
+ * @param {string} lower
+ * @returns {boolean}
+ */
+export function looksLikeTableTask(lower) {
+  // Вопрос с числовым условием по колонке: «какие товары заканчиваются, остаток меньше 3».
+  if (/^(?:как(?:ие|ой|ая|ое)|сколько|где|что)\s/u.test(lower) &&
+      /(?:остат|продаж|цен[аыу]?(?=\s)|количеств|кол-во)[\p{L}]*\s+(?:меньше|менее|больше|более|не меньше|не больше|равн[\p{L}]*|от|до)\s+\d/u.test(lower)) return true;
+  return /^(?:(?:пожалуйста|а|и|теперь|можешь|нужно|надо)[,\s]+)*(?:отсортир|сортир|отфильтр|отбер|выбер|сгруппир|объедин|сопостав|сравни|сверь|сверить|посчита|подсчита|рассчита|раздел|разбе|удали|убер|добавь|переимену|замени|заполни|очист|округли|подними|увелич|уменьш|снизь|покажи|выведи|выгрузи|составь|сделай|собери|найди|постро)[\p{L}]*(?=\s)/u.test(lower) &&
+    /таблиц|excel|csv|колон[кц]|столб|строк[аиу]?(?=\s|$)|дубл|остат|артикул|магазин|склад|товар|цен[ауые]|прода[жн]|выручк|категори|сводн|abc/u.test(lower) &&
+    !/код[а-я]*(?=\s|$)|функци|скрипт|html|css|javascript|sql|массив|регуляр|интернет|новост|видео|картинк|рецепт|проект|https?:/u.test(lower);
+}
+
+/** Ответ на черновик переноса. */
+const CONFIRM_DRAFT = /^(?:да|ага|ок(?:ей)?|верно|давай|подтверждаю|выполняй|выполни|сделай|создай|создавай|сохрани|так)(?:[,\s]+(?:да|всё|все|верно|создай|создавай|сделай|давай|файл|excel|план))*[.!]*$/u;
+const CANCEL_DRAFT = /^(?:нет|отмена|отмени|отменить|не надо|не нужно)[.!]*$/u;
+const CHANGE_DRAFT = /^(?:а|и|но|теперь|только|ещё|еще|лучше|вместо|не|без|кроме|оставь|оставить|убери|убрать|добавь|измени|поменяй|замени|увеличь|уменьши|пополни|возьми|исключи|пусть|максимум|минимум)(?=[\s,])/u;
+const DRAFT_TOPIC = /\d|магазин|склад|точк|артикул|товар|остат|резерв|норм|продаж|упаков|парти|лимит|штук|категори|колонк|строк|получател|отправител/u;
+/** Новый вопрос, а не ответ на уточнение. */
+const NEW_QUESTION = /\?$|^(?:как(?:ой|ая|ое|ие)?|что|кто|почему|зачем|когда|расскажи|объясни|привет|спасибо|нарисуй|найди|запомни|calc)(?=[\s,]|$)/u;
+/** Ссылка на файл, который бот прислал последним. */
+const LAST_RESULT = /(?:эт(?:от|ого|им|ом)|последн\p{L}+|получ\p{L}+|готов\p{L}+)\s+(?:план|файл|результат|отч[её]т|таблиц)|(?:из|в|по)\s+(?:этого\s+)?результат/u;
+const PLAN_COMMANDS = MOVEMENT_ACTIONS.filter(action => !MOVEMENT_MULTI.includes(action.op)).map(action => action.command);
 
 /**
  * Осторожно с «проект»: слово частое и в обычной речи («обсудим мой
@@ -530,6 +564,13 @@ constructor(chatId = "default") {
   // currentAgent — текущий режим агента
   /** Путь к последней картинке этого чата — цель для «измени картинку». */
   this.lastImagePath = null;
+  /**
+   * Черновик переноса или вопрос по задаче, который ждёт «да», правки или ответа на вопрос.
+   * @type {{ task: string, command: string|null, kind: string }|null}
+   */
+  this.excelDraft = null;
+  /** Последняя книга, которую бот сделал в этом чате. */
+  this.lastExcelFile = null;
 }
 
   /**
@@ -552,6 +593,9 @@ constructor(chatId = "default") {
     }
 
     if (lower !== "/remember") this.lastUserMessage = text;
+
+    const draftAnswer = await this.answerDraft(text, lower);
+    if (draftAnswer !== null) return draftAnswer;
 
     // Явная команда имеет приоритет над словами внутри её аргументов.
     if (/^\/(?:coder|architect)(?:\s|$)/i.test(text)) {
@@ -777,6 +821,10 @@ if (shouldUseProjectManager(lower)) {
   }));
 }
 
+if (looksLikeTableTask(lower) && await this.hasSpreadsheet(text)) {
+  return this.runExcel(text);
+}
+
 if (lower.startsWith("/agent ")) {
   const mode = text.slice(7).trim().toLowerCase();
 
@@ -889,7 +937,8 @@ const route = await chooseTool(text);
     }
 
     if (route && route.tool && route.tool !== "none") {
-      if (route.tool === "excel") return this.runExcel(route.input || text);
+      // Роутер пересказывает фразу и теряет условия — движку нужен оригинал.
+      if (route.tool === "excel") return this.runExcel(text);
 
       const tool = tools[route.tool];
 
@@ -922,11 +971,70 @@ return await analyzeResults(
 
   /** @param {string} query */
   async runExcel(query) {
-    return String(await tools.excel.run({
-      query,
-      memories: await memory.getAll(this.chatId),
+    const memories = await memory.getAll(this.chatId);
+    const answer = String(await tools.excel.run({
+      query: this.addLastResult(query, memories),
+      memories,
       chatId: this.chatId
     }));
+    const document = getDocumentReply(answer);
+    if (document) this.lastExcelFile = toProjectPath(document.filePath);
+
+    const [, mode, task] = query.replace(/^\/excel\s+/i, "").match(/^(план переноса|инструкция)?\s*([^]*)$/i);
+    const draft = getDraftReply(answer);
+    const kind = mode?.toLowerCase() ?? (draft || isTransferPhrase(task) || hasDescribedTransfer(task) ? "план переноса" : "инструкция");
+    this.excelDraft = draft || answer.startsWith("Нужно уточнение. ")
+      ? { task, command: draft?.command ?? null, kind } : null;
+    return answer;
+  }
+
+  /**
+   * «Да», правка или ответ на вопрос по черновику переноса. null — сообщение
+   * не про черновик, его разбирают обычные команды.
+   * @param {string} text
+   * @param {string} lower
+   * @returns {Promise<string|null>}
+   */
+  async answerDraft(text, lower) {
+    const draft = this.excelDraft;
+    if (!draft || lower.startsWith("/")) return null;
+    if (CANCEL_DRAFT.test(lower)) {
+      this.excelDraft = null;
+      return "Черновик переноса отменён. Файл не создан.";
+    }
+    if (draft.command && CONFIRM_DRAFT.test(lower)) return this.runExcel(draft.command);
+
+    const isFollowUp = draft.command
+      ? CHANGE_DRAFT.test(lower) && DRAFT_TOPIC.test(lower) && !NEW_QUESTION.test(lower) && !isTransferPhrase(lower) && !shouldEditExcel(lower)
+      : text.length <= 300 && !NEW_QUESTION.test(lower) && !isTransferPhrase(lower);
+    if (!isFollowUp) {
+      // Вопрос без ответа не должен перехватывать весь дальнейший разговор.
+      if (!draft.command) this.excelDraft = null;
+      return null;
+    }
+    return this.runExcel(`/excel ${draft.kind} ${draft.task}\nУточнение: ${text}`);
+  }
+
+  /** @param {string} text */
+  async hasSpreadsheet(text) {
+    return [text, ...await memory.getAll(this.chatId)].some(item => extractSpreadsheetPaths(item).some(existsInProject)) ||
+      (this.chatId === "default" ? discoverChatFiles() : discoverUploadedFiles(this.chatId)).length > 0;
+  }
+
+  /**
+   * Подставляет последнюю книгу бота в «раздели этот план» и в команды
+   * готового плана. Файл, загруженный позже неё, важнее.
+   * @param {string} query
+   * @param {string[]} memories
+   */
+  addLastResult(query, memories) {
+    const last = this.lastExcelFile;
+    if (!last || !existsInProject(last) || extractSpreadsheetPaths(query).length) return query;
+    const lower = query.toLowerCase().replace(/^\/excel\s+/, "");
+    if (LAST_RESULT.test(lower)) return `${query} "${last}"`;
+    if (!PLAN_COMMANDS.some(command => lower === command || lower.startsWith(command + " "))) return query;
+    const uploads = memories.flatMap(item => extractSpreadsheetPaths(item)).filter(existsInProject);
+    return sortByRecency([last, ...uploads])[0] === last ? `${query} "${last}"` : query;
   }
   /**
    * @param {string} city

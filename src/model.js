@@ -18,8 +18,15 @@ import "dotenv/config";
  * @property {{message: string}} [error]
  */
 
+/** Модель не ответила: нет ключа, сети, лимита или самого ответа. */
+export class ModelUnavailableError extends Error {}
+
+/** Временные отказы OpenRouter: перегрузка и сбой провайдера модели. */
+const RETRY_STATUSES = new Set([429, 502, 503, 504]);
+const RETRY_DELAY_MS = 1000;
+
 /**
- * Отправляет сообщения в OpenRouter.
+ * Отправляет сообщения в OpenRouter. Временный отказ повторяет один раз.
  *
  * @param {ChatMessage[]} messages
  * @param {string} [selectedModel]
@@ -34,15 +41,14 @@ export async function askModel(messages, selectedModel) {
     process.env.OPENROUTER_MODEL;
 
   if (!apiKey) {
-    throw new Error("OPENROUTER_API_KEY не найден в .env");
+    throw new ModelUnavailableError("OPENROUTER_API_KEY не найден в .env");
   }
 
   if (!model) {
-    throw new Error("Модель не найдена в .env");
+    throw new ModelUnavailableError("Модель не найдена в .env");
   }
 
-  // дальше fetch...
-  const response = await fetch(
+  const send = () => fetch(
     "https://openrouter.ai/api/v1/chat/completions",
     {
       method: "POST",
@@ -59,12 +65,31 @@ export async function askModel(messages, selectedModel) {
       })
     }
   );
+  let response;
+
+  try {
+    response = await send();
+
+    if (RETRY_STATUSES.has(response.status)) {
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
+      response = await send();
+    }
+  } catch (error) {
+    throw new ModelUnavailableError(
+      error?.name === "TimeoutError" ? "Модель не ответила за две минуты" : `Нет связи с сервисом моделей: ${error?.message}`,
+      { cause: error }
+    );
+  }
 
   /** @type {OpenRouterResponse} */
   const data = await response.json().catch(() => null);
 
+  if (response.status === 402) {
+    throw new ModelUnavailableError("На счёте OpenRouter не хватает средств для этого запроса");
+  }
+
   if (!response.ok) {
-    throw new Error(
+    throw new ModelUnavailableError(
       data?.error?.message ||
       `Ошибка API: ${response.status}`
     );
@@ -74,7 +99,7 @@ export async function askModel(messages, selectedModel) {
     data?.choices?.[0]?.message?.content;
 
   if (typeof answer !== "string" || !answer.trim()) {
-    throw new Error(
+    throw new ModelUnavailableError(
       "Модель не вернула ответ."
     );
   }

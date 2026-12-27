@@ -58,9 +58,12 @@ import { runEdit } from "./editor.js";
 import { discoverChatFiles, discoverUploadedFiles, normalizeInput } from "./shared.js";
 import { hasTableOperation, runTableOperation } from "./tableOperations.js";
 import { TABLE_HELP, TRANSFER_HELP } from "./operationCatalog.js";
+import { isTransferPhrase } from "./transferPhrase.js";
 
 const HELP_TEXT = [
   "Excel-модуль. Всё, что делают кнопки, можно написать словами.",
+  "Готовой команды нет — просто опиши задачу: «посчитай остатки по магазинам и покажи топ 10».",
+  "Перенос своими словами сначала показывает черновик: ответь «да» или напиши, что изменить.",
   "Файл бот берёт последний присланный — или назови его в той же строке.",
   "• /files — список таблиц; скопируй нужный путь в команду.",
   "• /excel колонки — названия колонок; можно указать sheet=\"Товары\" header=3 и путь к файлу.",
@@ -240,6 +243,8 @@ function shouldMoveByCriteria(lower) {
   const hasCondition =
     /(?:реализац|реалізац|продаж|продал|остат|залиш|запас|дней|днів|sell)[\p{L}]*\s*(?:<=|>=|<|>|меньше|менее|менше|больше|более|більше)\s*\d/u
       .test(lower);
+  // «Какие товары… остаток меньше 3» и «покажи где остаток>5» — отбор строк.
+  if (/^(?:пожалуйста[,\s]+)?(?:как(?:ие|ой|ая|ое)|сколько|где|покажи|выведи|найди|отфильтр|отбер|выбер|оставь|удали|убери|посчита|подсчита|отсортир|составь|сделай|замени|подними|увелич|уменьш|снизь)/u.test(lower)) return false;
   const hasMoveVerb = /перенес|перенес[тьи]|вывез|вывоз|перекид/i.test(lower);
 
   return hasCondition && (hasMoveVerb || !/замовлення|заказ/i.test(lower));
@@ -327,6 +332,15 @@ export function hasDescribedTransfer(query) {
 }
 
 /**
+ * Условия, которых не знают старые команды «перенеси где …» и «перекинь»:
+ * они бы молча их пропустили и увезли лишнее. Такие фразы разбирает движок.
+ */
+function needsTransferPlan(query) {
+  return isTransferPhrase(query) &&
+    /резерв|остав(?:ь|ить|ив)|пополн|довед|\sдо\s+\d|\d\s*шт|не\s+(?:больше|более)\s+\d+\s*(?:шт|$)|максимум|артикул|категор|только|упаков|парти|кратно|срок|\d\s*%\s*(?:от\s+)?(?:остатка|излишка)/iu.test(query);
+}
+
+/**
  * @param {string} query
  * @param {string[]} memories
  * @returns {boolean}
@@ -395,6 +409,10 @@ export async function runExcelTool(input) {
     });
 
     return formatOpeningStockTransferResult(result);
+  }
+
+  if (needsTransferPlan(stripSpreadsheetPaths(query))) {
+    return runTableOperation({ ...request, query: "/excel план переноса " + query });
   }
 
   if (shouldMoveByCriteria(lower)) {
@@ -532,6 +550,12 @@ export async function runExcelTool(input) {
       !/^заказ(?=$|[\s.!?])/u.test(intent) &&
       !/(?:заказ\s+(?:поставщику|только|весь)|закупк[ауие])(?=$|[^\p{L}])/u.test(intent) &&
       !hasExplicitPurchaseOrderFiles(query, [])) {
+    // Готовой команды нет. Осмысленную фразу разбирает AI вместе с движком:
+    // перенос сначала показывает черновик, остальное сразу даёт новый файл.
+    if (isTransferPhrase(intent)) return runTableOperation({ ...request, query: "/excel план переноса " + query });
+    if (process.env.OPENROUTER_API_KEY && intent.split(/\s+/).length >= 3) {
+      return runTableOperation({ ...request, query: "/excel инструкция " + query });
+    }
     return "Не распознал операцию с таблицей. Команды и примеры: /excel помощь. Для задачи своими словами: /excel инструкция …";
   }
 

@@ -36,7 +36,8 @@ const EDIT_SYSTEM_PROMPT = `
       "matchColumn": "заголовок колонки, по которой ищем строку (например 'артикул')",
       "matchValue": "значение, которое ищем в этой колонке",
       "setColumn": "заголовок колонки, которую меняем",
-      "setValue": "новое значение"
+      "setValue": "новое значение",
+      "mode": "set — записать setValue, add — прибавить к числу, multiply — умножить число"
     }
   ]
 }
@@ -44,6 +45,9 @@ const EDIT_SYSTEM_PROMPT = `
 Правила:
 - Используй ТОЛЬКО заголовки колонок из предоставленного списка.
 - Если пользователь не указал, по какой колонке искать строку — выбери наиболее подходящую (артикул, sku, штрихкод).
+- mode по умолчанию set. «Увеличь на 5» — add и 5, «уменьши на 5» — add и -5, «подними на 10%» — multiply и 1.1, «снизь на 10%» — multiply и 0.9.
+- Числа в setValue пиши числом, артикулы и штрихкоды — строкой с ведущими нулями.
+- Несколько строк или колонок — несколько элементов edits.
 - Если данных недостаточно, чтобы однозначно определить edit — верни {"edits": []}.
 - Никогда не выдумывай файлы, листы или колонки, которых нет в списке.
 `;
@@ -245,6 +249,7 @@ function backupFile(filePath) {
  *   matchValue?: string,
  *   setColumn?: string,
  *   setValue?: unknown,
+ *   mode?: string,
  *   reason?: string
  * }} EditPlanItem
  */
@@ -264,6 +269,34 @@ function backupFile(filePath) {
  *   backupPath?: string
  * }} SkippedEditResult
  */
+
+/**
+ * Новое значение ячейки. Число, присланное моделью как текст «120», остаётся
+ * числом, если числом была ячейка: иначе сумма по колонке его не увидит.
+ * @param {unknown} current
+ * @param {EditPlanItem} edit
+ * @returns {unknown} null — прибавить или умножить нельзя
+ */
+function nextCellValue(current, edit) {
+  const raw = edit.setValue;
+  const number = typeof raw === "string" && /^-?(?:0|[1-9]\d*)(?:[.,]\d+)?$/.test(raw.trim())
+    ? Number(raw.trim().replace(",", "."))
+    : raw;
+
+  if (!edit.mode || edit.mode === "set") {
+    return typeof current === "number" && typeof number === "number" ? number : raw;
+  }
+
+  const base = typeof current === "string" && current.trim() ? Number(current.trim().replace(",", ".")) : current;
+
+  if (!["add", "multiply"].includes(edit.mode) || typeof base !== "number" || !Number.isFinite(base) || typeof number !== "number") {
+    return null;
+  }
+
+  const result = edit.mode === "add" ? base + number : base * number;
+
+  return Math.round(result * 100) / 100;
+}
 
 /**
  * @param {EditPlanItem[]} edits
@@ -335,15 +368,30 @@ export async function applyEditPlan(edits) {
 
           let rowsChanged = 0;
 
+          const wanted = String(edit.matchValue).trim();
+          const found = { exact: [], loose: [] };
+
           worksheet.eachRow((row, rowNumber) => {
             if (rowNumber <= headerRowNumber) return;
 
             const cellValue = row.getCell(matchCol).text.trim();
 
-            if (cellValue === String(edit.matchValue).trim()) {
-              row.getCell(setCol).value = edit.setValue;
-              rowsChanged++;
-            }
+            if (cellValue === wanted) found.exact.push(row);
+            else if (cellValue.toLowerCase() === wanted.toLowerCase()) found.loose.push(row);
+          });
+
+          // «so3206» находит «SO3206», но только если точного артикула нет.
+          const rows = found.exact.length > 0 ? found.exact : found.loose;
+          const values = rows.map(row => nextCellValue(row.getCell(setCol).value, edit));
+
+          if (values.some(value => value === null)) {
+            fileSkipped.push({ edit, reason: "для изменения на величину нужны числа в ячейке и в запросе" });
+            continue;
+          }
+
+          rows.forEach((row, index) => {
+            row.getCell(setCol).value = values[index];
+            rowsChanged++;
           });
 
           if (rowsChanged > 0) {
@@ -412,7 +460,7 @@ export function formatEditResult(result) {
     lines.push("Изменено:");
     for (const item of result.applied) {
       lines.push(
-        `- ${item.edit.file}: ${item.edit.matchColumn}="${item.edit.matchValue}" → ${item.edit.setColumn}="${item.edit.setValue}" (строк: ${item.rowsChanged})`
+        `- ${item.edit.file}: ${item.edit.matchColumn}="${item.edit.matchValue}" → ${item.edit.setColumn}${{ add: " прибавить ", multiply: " умножить на " }[item.edit.mode] || "="}"${item.edit.setValue}" (строк: ${item.rowsChanged})`
       );
     }
   }

@@ -262,10 +262,9 @@
         return;
       }
 
-      const draftPrefix = /^\/excel\s+план переноса(?:\s|$)/i;
       addBubble("bot", data.reply, {
         file: data.file, image: data.image, draftCommand: data.draftCommand,
-        clarification: data.clarifyDraft ? (draftPrefix.test(message) ? message : "/excel план переноса " + message) : undefined
+        clarification: data.clarification
       });
       source.dataset.state = "success";
       setStatus("success", "Ответ получен");

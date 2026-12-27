@@ -1,3 +1,5 @@
+import { matchPoint } from "./points.js";
+
 export const MOVEMENT_FIELDS = {
   movementAudit: [], movementMerge: [], movementCompare: [], movementReverse: [],
   movementSummary: ["by"], movementAdjust: ["factor", "lot", "round", "min", "cap"],
@@ -73,10 +75,13 @@ export function applyMovementOperation(table, step, sources, helpers) {
   const op = step.op;
   if (op === "movementAudit") return report([...LABELS, "Строка данных", "Проблема"], movementRows(table, helpers, true));
   const records = movementRows(table, helpers);
+  // Склад из команды может быть записан иначе, чем в плане: «т1» вместо «Т1».
+  const points = new Set(records.flatMap(row => [row.from, row.to]));
+  const known = name => matchPoint(name, points) ?? name;
   if (op === "movementReverse") return canonical(records.map(row => ({ ...row, from: row.to, to: row.from })));
   if (["movementPick", "movementReceive", "movementRouteSheets"].includes(op)) return canonical([...consolidated(records).values()]);
   if (op === "movementReroute") {
-    const old = String(step.old ?? "").trim(), replacement = String(step.new ?? "").trim();
+    const old = known(String(step.old ?? "").trim()), replacement = String(step.new ?? "").trim();
     const side = choice(step.side, "both", ["source", "target", "both"], "side");
     if (!old || !replacement || old === replacement) throw new Error("Укажи два разных склада в old и new.");
     const updated = records.map(row => {
@@ -89,7 +94,7 @@ export function applyMovementOperation(table, step, sources, helpers) {
     return canonical([...consolidated(updated).values()]);
   }
   if (op === "movementFanout") {
-    const target = String(step.target ?? "").trim(), destinations = [...list(step.to)];
+    const target = known(String(step.target ?? "").trim()), destinations = [...list(step.to)];
     if (!target || !destinations.length || destinations.length > 100) throw new Error("Укажи исходного получателя target и до 100 новых складов в to.");
     if (!records.some(row => row.to === target)) throw new Error("Получатель target отсутствует в плане.");
     const distributed = [];
@@ -148,7 +153,7 @@ export function applyMovementOperation(table, step, sources, helpers) {
     }));
   }
   if (op === "movementSelect") {
-    const from = list(step.from), to = list(step.to), include = list(step.include), exclude = list(step.exclude);
+    const from = new Set([...list(step.from)].map(known)), to = new Set([...list(step.to)].map(known)), include = list(step.include), exclude = list(step.exclude);
     if (["from", "to", "include", "exclude"].some((key, i) => step[key] !== undefined && ![from, to, include, exclude][i].size)) throw new Error("Укажи непустой список складов или артикулов.");
     const min = integer(step.min ?? 1, number, 1), max = step.max === undefined ? Infinity : integer(step.max, number, min);
     return canonical(records.filter(row => (!from.size || from.has(row.from)) && (!to.size || to.has(row.to)) && (!include.size || include.has(row.sku)) && !exclude.has(row.sku) && row.qty >= min && row.qty <= max));

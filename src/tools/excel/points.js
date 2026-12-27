@@ -212,6 +212,30 @@ export function samePoint(left, right) {
 }
 
 /**
+ * Находит магазин из запроса среди реальных названий таблицы: сначала точное
+ * совпадение, затем без учёта регистра, затем по коду точки («т1», «Toppers 1»
+ * и «Toppers 01 Lviv» — один магазин). Неоднозначность не угадываем.
+ * @param {string} name
+ * @param {Iterable<string>} available
+ * @returns {string|null}
+ */
+export function matchPoint(name, available) {
+  const names = [...available];
+  if (names.includes(name)) return name;
+
+  const wanted = String(name).trim().toLowerCase();
+  const code = normalizePointCode(name);
+  for (const same of [
+    item => item.trim().toLowerCase() === wanted,
+    item => Boolean(code) && normalizePointCode(item) === code
+  ]) {
+    const found = names.filter(same);
+    if (found.length) return found.length === 1 ? found[0] : null;
+  }
+  return null;
+}
+
+/**
  * Все точки, встреченные в прочитанных отчётах. Нужен для подсказок
  * пользователю («таких складов нет, есть: Т1, Т2, …»).
  * @returns {string[]}

@@ -5,12 +5,11 @@ import path from "node:path";
 import express from "express";
 
 import Agent from "./agent.js";
-import { hasDescribedTransfer } from "./tools/excel/excelTool.js";
 import * as memory from "./memory.js";
 import { CRITERIA_PRESETS, EXCEL_ACTIONS } from "./telegram.js";
 import { sanitizeFileName } from "./utils/fileNames.js";
 import { logError } from "./utils/logger.js";
-import { getDocumentReply, getImageReply } from "./utils/replyFiles.js";
+import { getDocumentReply, getDraftReply, getImageReply } from "./utils/replyFiles.js";
 import { dataPath, dataRoot } from "./utils/dataDir.js";
 
 const SESSION_COOKIE = "artik_sid";
@@ -91,14 +90,14 @@ function ensureSession(req, res) {
  * @param {string} answer
  * @returns {{reply: string, file?: {name: string, url: string}, image?: {url: string}}}
  */
-function formatAnswer(answer, message) {
+function formatAnswer(answer, pending) {
   const text = String(answer);
-  if (/^(?:\/excel\s+)?план переноса(?:\s|$)/i.test(message) || hasDescribedTransfer(message)) {
-    const draft = text.match(/\nКоманда для создания файла\n(\/excel цепочка [^\r\n]+)$/);
-    if (draft && text.startsWith("Проверил черновик на загруженных данных.")) {
-      return { reply: text.slice(0, draft.index), draftCommand: draft[1] };
-    }
-    if (text.startsWith("Нужно уточнение. ")) return { reply: text, clarifyDraft: true };
+  // Кнопки показываем, только если этот черновик действительно ждёт ответа:
+  // похожий текст из обычного диалога командой не становится.
+  const draft = getDraftReply(text);
+  if (draft && draft.command === pending?.command) return { reply: draft.text, draftCommand: draft.command };
+  if (pending && !pending.command && text.startsWith("Нужно уточнение. ")) {
+    return { reply: text, clarifyDraft: true, clarification: `/excel ${pending.kind} ${pending.task}` };
   }
   const document = getDocumentReply(text);
 
@@ -194,7 +193,7 @@ export function createWebApp() {
       const agent = getSessionAgent(sessionId);
       const answer = await agent.process(message);
 
-      res.json(formatAnswer(String(answer), message));
+      res.json(formatAnswer(String(answer), agent.excelDraft));
     } catch (error) {
       logError("Ошибка веб-чата:", error);
       res.status(500).json({
