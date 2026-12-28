@@ -5,7 +5,7 @@ import test from "node:test";
 import { Telegram } from "telegraf";
 import { registerUser } from "../src/botUsers.js";
 
-const { createTelegramBot, EXCEL_ACTIONS, CRITERIA_PRESETS } = await import("../src/telegram.js");
+const { createTelegramBot, processUpdatesInBackground, EXCEL_ACTIONS, CRITERIA_PRESETS } = await import("../src/telegram.js");
 
 test("Telegram handlers are open without registration and process commands documents audio and buttons", async t => {
   const calls = [];
@@ -285,4 +285,95 @@ test("a transfer draft is confirmed with a button and stale buttons do nothing",
   assert.equal(documents(), 0);
   await press(button.callback_data);
   assert.equal(documents(), 1);
+});
+
+test("a slow task blocks neither polling nor other chats and keeps the order inside its chat", async t => {
+  process.env.OPENROUTER_API_KEY = "test";
+  process.env.MODEL_DEFAULT = "test";
+  const calls = [], batches = [], polls = [];
+  let seq = 60000, releaseModel;
+  const modelAnswer = new Promise(resolve => { releaseModel = resolve; });
+  t.mock.method(Telegram.prototype, "callApi", async (method, payload, options) => {
+    calls.push({ method, payload });
+    if (method === "getMe") return { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+    if (method === "getUpdates") {
+      if (payload.limit === 1) return []; // подтверждение offset при остановке
+      polls.push(payload.offset);
+      if (batches.length) return batches.shift();
+      return await new Promise((resolve, reject) => {
+        const wait = setInterval(() => { if (batches.length) { clearInterval(wait); resolve(batches.shift()); } }, 5);
+        options?.signal?.addEventListener("abort", () => {
+          clearInterval(wait);
+          reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        });
+      });
+    }
+    if (method === "answerCallbackQuery" && !payload.text?.startsWith("Закончу")) {
+      throw new Error("400: Bad Request: query is too old and response timeout expired or query ID is invalid");
+    }
+    return { message_id: calls.length, chat: { id: payload?.chat_id }, text: payload?.text };
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    await modelAnswer;
+    return { ok: true, json: async () => ({ choices: [{ message: { content: "Долгий ответ" } }] }) };
+  });
+  const from = id => ({ id, is_bot: false, first_name: "Test" }), chat = id => ({ id, type: "private" });
+  const text = (id, value) => ({ update_id: ++seq, message: { message_id: seq, date: 1791586800, from: from(id), chat: chat(id), text: value } });
+  const sent = id => calls.filter(call => call.method === "sendMessage" && call.payload.chat_id === id).map(call => call.payload.text);
+  const until = async (check, label) => {
+    for (let i = 0; i < 400; i++) { if (check()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
+    assert.fail(label);
+  };
+
+  const bot = createTelegramBot("123:test");
+  assert.ok(bot.options.handlerTimeout > 3 * 2 * 120000, "limit must exceed three planner attempts with a retry");
+  processUpdatesInBackground(bot);
+  const launched = bot.launch();
+  try {
+    batches.push([text(801, "/architect Долгий вопрос")]);
+    await until(() => polls.length >= 2, "polling must continue while the task runs");
+    batches.push([
+      text(801, "calc 2+2"),
+      { update_id: ++seq, callback_query: { id: "cb", from: from(801), chat_instance: "test", data: "xl:missing",
+        message: { message_id: 1, date: 1791586800, chat: chat(801), text: "menu" } } },
+      text(802, "calc 3+4")
+    ]);
+    await until(() => sent(802).includes("7"), "another chat must get its answer");
+    assert.deepEqual(sent(801), []);
+    assert.ok(calls.some(call => call.method === "answerCallbackQuery" && /Закончу/.test(call.payload.text)));
+    releaseModel();
+    await until(() => sent(801).length === 3, "queued messages must be answered");
+    assert.equal(sent(801)[0], "Долгий ответ");
+    assert.equal(sent(801)[1], "4");
+    assert.match(sent(801)[2], /Такой кнопки больше нет/);
+  } finally {
+    releaseModel();
+    bot.stop();
+    await launched;
+  }
+});
+
+test("a task over the limit is reported to the user instead of silence", async t => {
+  process.env.OPENROUTER_API_KEY = "test";
+  process.env.MODEL_DEFAULT = "test";
+  const calls = [];
+  let releaseModel;
+  const modelAnswer = new Promise(resolve => { releaseModel = resolve; });
+  t.mock.method(Telegram.prototype, "callApi", async (method, payload) => {
+    calls.push({ method, payload });
+    return { message_id: calls.length, chat: { id: payload.chat_id }, text: payload.text };
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    await modelAnswer;
+    return { ok: true, json: async () => ({ choices: [{ message: { content: "Готово" } }] }) };
+  });
+  const bot = createTelegramBot("123:test");
+  bot.botInfo = { id: 123, is_bot: true, first_name: "Test", username: "test_bot" };
+  bot.options.handlerTimeout = 50;
+  await bot.handleUpdate({ update_id: 70000, message: { message_id: 1, date: 1791586800, text: "/architect Вопрос",
+    from: { id: 803, is_bot: false, first_name: "Test" }, chat: { id: 803, type: "private" } } });
+  assert.match(calls.at(-1).payload.text, /дольше 15 минут/);
+  releaseModel();
+  for (let i = 0; i < 200 && calls.at(-1).payload.text !== "Готово"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(calls.at(-1).payload.text, "Готово");
 });

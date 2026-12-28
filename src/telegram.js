@@ -21,6 +21,14 @@ import { DRAFT_ACTION, MOVEMENT_ACTIONS, TABLE_ACTIONS, TRANSFER_ACTIONS } from 
 
 const agents = new Map();
 
+/**
+ * Сколько ждать одну задачу. Стандартных 90 секунд Telegraf мало: один запрос
+ * к модели ждёт до 120, картинка до 180, а план по таблице повторяется до трёх раз.
+ */
+const HANDLER_TIMEOUT_MS = 15 * 60 * 1000;
+/** «печатает…» живёт в Telegram секунд пять, поэтому обновляем чуть чаще. */
+const TYPING_INTERVAL_MS = 4500;
+
 const GUIDE_FILE_PATH = process.env.GUIDE_FILE_PATH || (
   process.platform === "win32" && fs.existsSync("D:/telegram excel/Справка — команды Telegram Excel.txt")
     ? "D:/telegram excel/Справка — команды Telegram Excel.txt"
@@ -1058,6 +1066,48 @@ const WELCOME_MESSAGE = [
   "/commands — полный список команд"
 ].join("\n");
 
+/**
+ * Отвязывает опрос Telegram от выполнения задач. Telegraf не запрашивает новые
+ * сообщения, пока не закончит текущие, и одна долгая задача останавливала бота
+ * для всех. Внутри чата порядок сохраняется: файл обрабатывается раньше
+ * присланного следом вопроса о нём.
+ * @param {import("telegraf").Telegraf} bot
+ */
+export function processUpdatesInBackground(bot) {
+  const handleUpdate = bot.handleUpdate.bind(bot);
+  /** @type {Map<number | undefined, Promise<void>>} */
+  const queues = new Map();
+
+  bot.handleUpdate = async update => {
+    const callback = "callback_query" in update ? update.callback_query : undefined;
+    const message = callback?.message ?? ("message" in update ? update.message : undefined);
+    const chatId = message?.chat.id;
+    const previous = queues.get(chatId);
+
+    // Нажатие нужно подтвердить за секунды, а очередь может идти минуты.
+    if (previous && callback) {
+      bot.telegram.answerCbQuery(callback.id, "Закончу предыдущую задачу и займусь этой.").catch(() => {});
+    }
+
+    const current = (previous ?? Promise.resolve()).then(async () => {
+      const typing = setInterval(() => {
+        if (chatId !== undefined) bot.telegram.sendChatAction(chatId, "typing").catch(() => {});
+      }, TYPING_INTERVAL_MS);
+
+      try {
+        await handleUpdate(update);
+      } catch (error) {
+        logError("Ошибка обработки сообщения Telegram:", error);
+      } finally {
+        clearInterval(typing);
+        if (queues.get(chatId) === current) queues.delete(chatId);
+      }
+    });
+
+    queues.set(chatId, current);
+  };
+}
+
 export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
 
   if (!token) {
@@ -1066,11 +1116,25 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
     );
   }
 
-  const bot = new Telegraf(token);
+  const bot = new Telegraf(token, { handlerTimeout: HANDLER_TIMEOUT_MS });
 
   // Проверка до всех обработчиков, в том числе загрузок, аудио и старых кнопок.
   bot.use(async (ctx, next) => {
     if (!ctx.from || ctx.from.is_bot || !ctx.chat) return;
+    if (ctx.callbackQuery) {
+      const answerCbQuery = ctx.answerCbQuery.bind(ctx);
+      // Кнопка могла дождаться очереди, когда подтверждать её уже поздно:
+      // это не повод отменять действие, а текст подсказки шлём сообщением.
+      ctx.answerCbQuery = async (text, extra) => {
+        try {
+          return await answerCbQuery(text, extra);
+        } catch (error) {
+          if (!/query is too old|query ID is invalid/i.test(String(error?.message))) throw error;
+          if (text) await ctx.reply(text);
+          return true;
+        }
+      };
+    }
     const raw = ctx.message?.text?.trim() ?? "";
     const addressed = raw.match(/^\/[\p{L}\p{N}_-]+@([A-Za-z0-9_]+)(?=\s|$)/u)?.[1];
     if (addressed && addressed.toLowerCase() !== ctx.me.toLowerCase()) return;
@@ -1121,8 +1185,13 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
   // Последний рубеж: всё, что просочилось мимо try/catch обработчиков.
   // Без него Telegraf пробрасывает ошибку дальше, она становится
   // необработанным reject-ом — то есть смертью процесса.
-  bot.catch((error, ctx) => {
+  bot.catch(async (error, ctx) => {
     logError(`Необработанная ошибка Telegraf (${ctx.updateType}):`, error);
+    // Telegraf только перестал ждать: сама задача продолжается и пришлёт ответ.
+    if (error instanceof Error && error.name === "TimeoutError") {
+      await ctx.reply("Задача идёт дольше 15 минут. Пришлю ответ, если она закончится. Можно повторить запрос короче.")
+        .catch(replyError => logError("Не смог сообщить о долгой задаче:", replyError));
+    }
   });
 
   return bot;
@@ -1130,6 +1199,7 @@ export function createTelegramBot(token = process.env.TELEGRAM_BOT_TOKEN) {
 
 export async function startTelegramBot() {
   const bot = createTelegramBot();
+  processUpdatesInBackground(bot);
   process.once("SIGINT", () => bot.stop("SIGINT"));
   process.once("SIGTERM", () => bot.stop("SIGTERM"));
   await registerBotCommands(bot);
