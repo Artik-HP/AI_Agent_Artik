@@ -65,7 +65,7 @@ pm2 startup
 ## Перенос на новый сервер
 
 Клонируй репозиторий в `~/apps/AI_Agent_Artik` и установи зависимости через
-`npm ci --omit=dev`. Используй поддерживаемую LTS-версию Node.js (для проекта выбран Node.js 24).
+`npm ci --omit=dev`. Нужен Node.js 24 (`engines` в `package.json`).
 Не переноси Windows `node_modules/`. Файл `/справка` для Linux лежит в
 `docs/telegram-excel-guide.txt`.
 
