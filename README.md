@@ -566,17 +566,30 @@ npm run migrate
 
 ## Постоянный запуск
 
-Для работы при выключенном компьютере запусти приложение на VPS или хостинге с постоянным процессом. Для Telegram подойдут прилагаемый PM2-конфиг или systemd-сервис. Инструкция по переносу на Linux, настройке Nginx и проверке службы находится в `deploy/README.md`.
+Для работы при выключенном компьютере запусти приложение на VPS или хостинге с постоянным процессом.
 
-Пример запуска через PM2 после настройки `.env`:
+### Действующая схема: Linux VPS и PM2
+
+На сервере работают два процесса PM2 из папки проекта. Полная инструкция с обновлением, проверкой, Nginx и переносом — в [`deploy/README.md`](deploy/README.md).
+
+| Имя | Команда | Назначение |
+| --- | --- | --- |
+| `ai-agent` | `npm start` | Веб-интерфейс и `/health` на порту `10000` |
+| `telegram-bot` | `npm run telegram` с `DISABLE_WEB_SERVER=1` | Telegram polling, порт не занимает |
 
 ```sh
-npx pm2 start ecosystem.config.cjs
-npx pm2 save
-npx pm2 logs ai-agent-artik
+cd ~/apps/AI_Agent_Artik
+pm2 start npm --name ai-agent -- start
+DISABLE_WEB_SERVER=1 pm2 start npm --name telegram-bot -- run telegram
+pm2 save
+pm2 startup
 ```
 
-Для размещения на хостинге:
+Обновление: `git pull --ff-only`, `npm ci --omit=dev`, `pm2 restart ai-agent telegram-bot --update-env`. После перезапуска проверь `pm2 logs telegram-bot --lines 30 --nostream` и `/stats` в Telegram.
+
+> Не запускай рядом `ecosystem.config.cjs` из корня: он создаёт третий процесс `ai-agent-artik` с тем же токеном Telegram, и бот начнёт падать с `409 Conflict`. Этот файл и `deploy/ai-agent-artik.service` (systemd) — только для одно-процессной схемы без PM2-процессов выше, на действующем сервере они не используются.
+
+### Хостинг с одним процессом
 
 1. Установи зависимости через `npm ci`.
 2. Настрой переменные окружения и доступный для записи `DATA_DIR` на постоянном диске.
