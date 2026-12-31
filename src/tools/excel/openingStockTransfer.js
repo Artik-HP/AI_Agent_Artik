@@ -125,19 +125,26 @@ async function writeOpeningStockWorkbook(result, outDir) {
       { header: "Кол-во", key: "qty", width: 12 },
       { header: "Начало источника", key: "sourceStart", width: 20 },
       { header: "Конец источника", key: "sourceEnd", width: 20 },
-      { header: "Розничные продажи источника", key: "sourceRetail", width: 28 },
+      { header: "Розничные продажи источника (пусто)", key: "sourceRetail", width: 30 },
+      { header: "Розничные продажи получателя", key: "destRetail", width: 28 },
       { header: "Конец получателя (пусто)", key: "destEnd", width: 26 },
       { header: "Магазин-источник", key: "fromName", width: 38 },
-      { header: "Магазин-получатель", key: "toName", width: 38 }
+      { header: "Магазин-получатель", key: "toName", width: 38 },
+      { header: "Другие подходящие получатели", key: "alternatives", width: 30 },
+      { header: "Примечание", key: "note", width: 60 }
     ],
     rows: result.lines
   });
 }
 
 /**
- * Создаёт план перемещения, сохраняя исходный отчёт. Приход не увеличивает
- * объём: берём целую часть min(Начало, Конец). Получатели определяются по
- * исходной таблице, затем весь объём артикула распределяется поровну.
+ * Создаёт план перемещения, сохраняя исходный отчёт. Правила (31.12.2026):
+ * отправитель — пустой «Отчет о розничных продажах» и заполненный «Конец»,
+ * количество — «Начало» без изменений; получатель — заполненный «Отчет о
+ * розничных продажах» и пустой «Конец». Записанный 0 — это заполненная
+ * ячейка. Товар не дробится: весь объём уходит одному получателю с
+ * наибольшими розничными продажами, при равенстве — по порядку списка «на»,
+ * затем по номеру магазина.
  * @param {unknown} input
  * @returns {Promise<OpeningStockTransferResult>}
  */
@@ -164,6 +171,8 @@ export async function buildOpeningStockTransfer(input) {
       skus: 0,
       sourcesWithStock: 0,
       noDestination: 0,
+      emptyStart: 0,
+      startAboveEnd: 0,
       moves: 0,
       units: 0,
       duplicateRows: 0,
@@ -230,7 +239,13 @@ export async function buildOpeningStockTransfer(input) {
   }
 
   const conflictExamples = [];
+  const noDestinationExamples = [];
   const missingFields = new Set();
+  const destinationRank = code => {
+    const index = destinationPoints.indexOf(code);
+
+    return index === -1 ? destinationPoints.length : index;
+  };
 
   for (const [, pointMap] of [...bySku].sort((first, second) => first[0].localeCompare(second[0]))) {
     const stocks = [];
@@ -269,60 +284,62 @@ export async function buildOpeningStockTransfer(input) {
 
     const sources = stocks
       .filter(stock => (sourcePoints.length === 0 || sourcePoints.includes(stock.code)) &&
-        stock.start.value > 0 && stock.end.value > 0 &&
-        (strictBlanks
-          ? stock.receipt.blank && stock.retail.blank
-          : stock.retail.blank || stock.retail.value === 0))
+        stock.retail.blank && !stock.end.blank &&
+        (!strictBlanks || stock.receipt.blank))
       .sort((first, second) => comparePointCodes(first.code, second.code));
     const destinations = stocks
-      .filter(stock => stock.end.blank &&
+      .filter(stock => stock.end.blank && !stock.retail.blank &&
         (destinationPoints.length === 0 || destinationPoints.includes(stock.code)))
-      .sort((first, second) => comparePointCodes(first.code, second.code));
-    // Остаток округления передаётся следующему магазину. Указатель общий
-    // для всех источников артикула: суммарная разница не превышает 1 шт.
-    let nextRecipient = 0;
+      .sort((first, second) =>
+        second.retail.value - first.retail.value ||
+        destinationRank(first.code) - destinationRank(second.code) ||
+        comparePointCodes(first.code, second.code));
 
     for (const source of sources) {
-      const units = Math.floor(Math.min(source.start.value, source.end.value));
+      const units = source.start.value;
 
-      if (units < 1) {
+      if (units === null || units <= 0) {
+        stats.emptyStart += 1;
         continue;
       }
 
       stats.sourcesWithStock += 1;
+      const candidates = destinations.filter(destination => destination.code !== source.code);
 
-      if (destinations.length === 0) {
+      if (candidates.length === 0) {
         stats.noDestination += 1;
+
+        if (noDestinationExamples.length < 5) {
+          noDestinationExamples.push(`${source.record.sku} / ${source.code}`);
+        }
+
         continue;
       }
 
-      const quantities = destinations.map(() => Math.floor(units / destinations.length));
-      const remainder = units % destinations.length;
+      const destination = candidates[0];
+      const note = source.end.value !== null && source.end.value < units
+        ? `«Начало» ${units} больше «Конец» ${source.end.value}: проверь фактический остаток`
+        : "";
 
-      for (let offset = 0; offset < remainder; offset += 1) {
-        quantities[(nextRecipient + offset) % destinations.length] += 1;
+      if (note) {
+        stats.startAboveEnd += 1;
       }
 
-      nextRecipient = (nextRecipient + remainder) % destinations.length;
-
-      destinations.forEach((destination, index) => {
-        if (quantities[index] === 0) {
-          return;
-        }
-
-        result.lines.push({
-          from: source.code,
-          to: destination.code,
-          sku: source.record.sku,
-          name: source.record.name,
-          qty: quantities[index],
-          sourceStart: source.start.value,
-          sourceEnd: source.end.value,
-          sourceRetail: source.retail.value ?? (strictBlanks ? "" : 0),
-          destEnd: "",
-          fromName: pointName(source.code),
-          toName: pointName(destination.code)
-        });
+      result.lines.push({
+        from: source.code,
+        to: destination.code,
+        sku: source.record.sku,
+        name: source.record.name,
+        qty: units,
+        sourceStart: source.start.value,
+        sourceEnd: source.end.value,
+        sourceRetail: "",
+        destRetail: destination.retail.value,
+        destEnd: "",
+        fromName: pointName(source.code),
+        toName: pointName(destination.code),
+        alternatives: candidates.slice(1).map(candidate => candidate.code).join(", "),
+        note
       });
     }
   }
@@ -348,6 +365,18 @@ export async function buildOpeningStockTransfer(input) {
     result.notes.push(`Точные повторения строк учтены один раз: ${stats.duplicateRows}.`);
   }
 
+  if (stats.noDestination > 0) {
+    result.notes.push(`Пропущено отправителей без подходящего получателя: ${stats.noDestination} (например: ${noDestinationExamples.join(", ")}). Ни у одного получателя этого артикула нет заполненного «Отчет о розничных продажах» при пустом «Конец».`);
+  }
+
+  if (stats.emptyStart > 0) {
+    result.notes.push(`Пропущено отправителей с пустым или нулевым «Начало»: ${stats.emptyStart}. Переносить нечего.`);
+  }
+
+  if (stats.startAboveEnd > 0) {
+    result.notes.push(`Строк, где «Начало» больше «Конец»: ${stats.startAboveEnd}. Количество взято из «Начало» без изменений, такие строки помечены в колонке «Примечание».`);
+  }
+
   if (fresh.skipped.length > 0) {
     result.notes.push(`Для ${fresh.skipped.length} точек оставлена только самая свежая по времени файла выгрузка; более старые данные не складывались.`);
   }
@@ -355,7 +384,7 @@ export async function buildOpeningStockTransfer(input) {
   result.status = result.lines.length > 0 ? "success" : "empty";
 
   if (result.status === "empty") {
-    result.notes.push("Не найдены пары: начальный запас без розничных продаж и другой магазин с явно пустым «Конец» у того же артикула.");
+    result.notes.push("Не найдены пары: отправитель с пустым «Отчет о розничных продажах» и заполненным «Конец» и получатель с заполненным «Отчет о розничных продажах» и пустым «Конец» у того же артикула.");
 
     return result;
   }
@@ -376,12 +405,12 @@ export function formatOpeningStockTransferResult(result) {
 
   const rules = [
     `Магазин-источник: ${result.sourcePoints.length > 0 ? result.sourcePoints.join(", ") : "все подходящие магазины"}.`,
-    `Магазин-получатель: ${result.destinationPoints.length > 0 ? result.destinationPoints.join(", ") : "все магазины с пустым «Конец»"}.`,
+    `Магазин-получатель: ${result.destinationPoints.length > 0 ? result.destinationPoints.join(", ") : "все подходящие магазины"}.`,
     result.strictBlanks
-      ? "Источник: «Начало» > 0, «Приход» и «Отчет о розничных продажах» строго пустые. Любая запись, включая 0, запрещает перенос. Количество — целая часть меньшего из «Начало» и «Конец»."
-      : "Источник: «Начало» > 0, розничные продажи пусты или равны 0; количество — целая часть меньшего из «Начало» и «Конец».",
-    "Получатель: у того же артикула есть строка с пустым «Конец». Числовой 0 и отсутствие строки не считаются пустой ячейкой.",
-    "Товар распределяется поровну между подходящими магазинами; разница после округления — не более 1 шт. Дробный остаток остаётся у источника."
+      ? "Источник: «Отчет о розничных продажах» и «Приход» пустые, «Конец» заполнен. Любая запись, включая 0, запрещает перенос. Количество — «Начало» без изменений."
+      : "Источник: «Отчет о розничных продажах» пустой, «Конец» заполнен. Запись 0 считается заполненной. Количество — «Начало» без изменений.",
+    "Получатель: «Отчет о розничных продажах» заполнен, «Конец» пустой. Числовой 0 и отсутствие строки не считаются пустой ячейкой.",
+    "Товар не дробится: весь объём уходит одному получателю с наибольшими розничными продажами; при равенстве — по порядку списка получателей, затем по номеру магазина."
   ];
 
   if (result.status === "empty") {
@@ -389,7 +418,7 @@ export function formatOpeningStockTransferResult(result) {
   }
 
   return [
-    "План перемещения из начала без розничных продаж готов.",
+    "План перемещения из начала готов.",
     `Excel-файл: ${result.outputPath}`,
     `Файлов: ${result.stats.filesRead}, магазинов: ${result.stats.points}, артикулов: ${result.stats.skus}`,
     `Строк перемещения: ${result.stats.moves}, единиц: ${result.stats.units}`,
