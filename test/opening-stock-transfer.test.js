@@ -43,7 +43,7 @@ test("strict opening transfer respects source, each forbidden cell and blank des
   const before = fs.readFileSync(file);
   const result = await buildOpeningStockTransfer({ query: STRICT_QUERY, files: [file], outDir: dir });
   assert.deepEqual(result.lines.map(({ from, to, sku, qty }) => ({ from, to, sku, qty })),
-    [{ from: "Т2", to: "Т3", sku: "OK", qty: 4 }]);
+    [{ from: "Т2", to: "Т3", sku: "OK", qty: 6 }]);
   assert.equal(result.strictBlanks, true);
   assert.deepEqual(fs.readFileSync(file), before);
 
@@ -60,7 +60,7 @@ test("strict opening transfer respects source, each forbidden cell and blank des
     assert.match(answer, /Магазин-источник: Т2/);
     const book = await new ExcelJS.Workbook().xlsx.readFile(output);
     assert.deepEqual(book.getWorksheet("Перемещение").getRow(2).values.slice(1, 6),
-      ["Т2", "Т3", "OK", "Товар", 4]);
+      ["Т2", "Т3", "OK", "Товар", 6]);
     assert.equal(book.getWorksheet("Перемещение").rowCount, 2);
   }
 
@@ -76,7 +76,7 @@ test("strict opening transfer respects source, each forbidden cell and blank des
   const similar = path.join(dir, "similar-headers.xlsx");
   await writeReport(similar, [
     ["Т2", [["OK", "Товар", 4, null, 0, null, 0, 4, 2]]],
-    ["Т3", [["OK", "Товар", 0, null, 0, null, 0, null, 0]]]
+    ["Т3", [["OK", "Товар", 0, null, 0, 1, 0, null, 0]]]
   ], [...HEADER, "Оприходование запасов"]);
   const matched = await buildOpeningStockTransfer({ query: STRICT_QUERY, files: [similar], outDir: dir });
   assert.equal(matched.lines.length, 1);
@@ -105,48 +105,45 @@ async function writeReport(file, sections, header = HEADER) {
   await book.xlsx.writeFile(file);
 }
 
-test("opening transfers use only opening unsold stock and explicitly blank destinations", async t => {
+test("opening transfers follow retail and end rules and keep the opening quantity", async t => {
   const dir = fixtureDirectory(t);
   const file = path.join(dir, "год все магазины.xlsx");
-  const eligible = ["A", "B", "C", "D", "NO-START", "RETAIL", "GONE", "BAD-RETAIL"];
+  const eligible = ["A", "B", "C", "NO-START", "RETAIL", "GONE", "BAD-RETAIL"];
   await writeReport(file, [
     ["Toppers 01 Lviv Gnatuka", [
-      ["A", "Ограничено началом", 5, 10, 0, null, 0, 15],
-      ["B", "Часть ушла оптом", 8, 0, 5, 0, 5, 3],
-      ["C", "Не продавался нигде", 1, 0, 0, "0,00", 0, 1],
-      ["D", "Дробный остаток", "2,9", 0, 0, 0, 0, "2,9"],
+      ["A", "Начало меньше конца", 5, 10, 0, null, 0, 15],
+      ["B", "Ноль в продажах — запись", 8, 0, 5, 0, 5, 3],
+      ["C", "Начало больше конца", 2, 0, 1, null, 0, 1],
       ["NO-START", "Только приход", null, 6, 0, null, 0, 6],
       ["RETAIL", "Есть розничные продажи", 6, 0, 1, 1, 0, 5],
-      ["GONE", "Выбыл целиком", 4, 0, 4, null, 4, null],
+      ["GONE", "Конец пустой", 4, 0, 4, null, 4, null],
       ["BAD-RETAIL", "Некорректные продажи", 2, 0, 0, "ошибка 0", 0, 2],
       ["ABSENT", "Нет строки у получателей", 3, 0, 0, null, 0, 3]
     ]],
-    ["Т2", eligible.map(sku => [sku, `Товар ${sku}`, null, 0, 0, null, 0, null])],
-    ["Т3", eligible.map(sku => [sku, `Товар ${sku}`, 3, 0, 3, 3, 0, " "])],
+    ["Т2", eligible.map(sku => [sku, `Товар ${sku}`, null, 0, 0, 2, 0, null])],
+    ["Т3", eligible.map(sku => [sku, `Товар ${sku}`, 3, 0, 3, 5, 0, " "])],
     ["Т4", eligible.map(sku => [sku, `Товар ${sku}`, 3, 0, 3, 3, 0, 0])],
-    ["Т5", eligible.map(sku => [sku, `Товар ${sku}`, 3, 0, 2, 2, 0, 1])],
-    ["Т6", eligible.map(sku => [sku, `Товар ${sku}`, 3, 0, 4, 4, 0, -1])]
+    ["Т5", eligible.map(sku => [sku, `Товар ${sku}`, 3, 0, 2, null, 0, null])]
   ]);
   const before = fs.readFileSync(file);
   const result = await buildOpeningStockTransfer({ files: [file], outDir: dir });
   assert.equal(result.status, "success");
-  assert.equal(result.stats.units, 11);
-  assert.deepEqual([...new Set(result.lines.map(line => line.sku))].sort(), ["A", "B", "C", "D"]);
-  for (const [sku, expected] of [["A", 5], ["B", 3], ["C", 1], ["D", 2]]) {
-    const lines = result.lines.filter(line => line.sku === sku);
-    assert.equal(lines.reduce((sum, line) => sum + line.qty, 0), expected);
-    const quantities = ["Т2", "Т3"].map(point =>
-      lines.filter(line => line.to === point).reduce((sum, line) => sum + line.qty, 0));
-    assert.ok(Math.abs(quantities[0] - quantities[1]) <= 1);
-  }
+  assert.deepEqual(result.lines.map(({ from, to, sku, qty, alternatives }) => ({ from, to, sku, qty, alternatives })), [
+    { from: "Т1", to: "Т3", sku: "A", qty: 5, alternatives: "Т2" },
+    { from: "Т1", to: "Т3", sku: "C", qty: 2, alternatives: "Т2" }
+  ]);
+  assert.equal(result.stats.units, 7);
+  assert.equal(result.stats.noDestination, 1);
+  assert.equal(result.stats.emptyStart, 1);
+  assert.equal(result.stats.startAboveEnd, 1);
+  assert.equal(result.lines[0].note, "");
+  assert.match(result.lines[1].note, /«Начало» 2 больше «Конец» 1/);
   for (const line of result.lines) {
-    assert.equal(line.from, "Т1");
-    assert.ok(["Т2", "Т3"].includes(line.to));
-    assert.ok(Number.isInteger(line.qty) && line.qty > 0);
-    assert.ok(line.qty <= Math.min(line.sourceStart, line.sourceEnd));
-    assert.equal(line.sourceRetail, 0);
-    assert.ok(line.destEnd === "" || line.destEnd === null);
+    assert.equal(line.sourceRetail, "");
+    assert.equal(line.destRetail, 5);
+    assert.equal(line.destEnd, "");
   }
+  assert.match(result.notes.join(" "), /без подходящего получателя: 1/);
   assert.deepEqual(fs.readFileSync(file), before, "исходная книга не меняется");
   const saved = await new ExcelJS.Workbook().xlsx.readFile(result.outputPath);
   const output = saved.getWorksheet("Перемещение");
@@ -155,28 +152,32 @@ test("opening transfers use only opening unsold stock and explicitly blank desti
   const header = output.getRow(1).values;
   const quantityColumn = header.indexOf("Кол-во");
   assert.ok(quantityColumn > 0);
+  assert.ok(header.includes("Примечание"));
   let total = 0;
   output.eachRow((row, index) => { if (index > 1) total += row.getCell(quantityColumn).value; });
-  assert.equal(total, 11);
+  assert.equal(total, 7);
 });
 
-test("opening transfers balance remainders across multiple sources and keep SKU identities", async t => {
+test("opening transfers send each item whole to one receiver and honour the receiver list order", async t => {
   const dir = fixtureDirectory(t);
   const file = path.join(dir, "balances.xlsx");
   await writeReport(file, [
-    ["Т1", [[" a ", "А", 1, 0, 0, null, 0, 1], ["0108", "Другой артикул", 2, 0, 0, 0, 0, 2]]],
+    ["Т1", [[" a ", "А", 1, 0, 0, null, 0, 1], ["0108", "Другой артикул", 2, 0, 0, null, 0, 2]]],
     ["Т2", [["A", "А", 1, 0, 0, null, 0, 1]]],
     ["Т3", [["A", "А", 1, 0, 0, null, 0, 1]]],
-    ["Т4", [["A", "А", 0, 0, 0, 0, 0, null], ["108", "Не 0108", 0, 0, 0, 0, 0, null]]],
-    ["Т5", [["A", "А", 0, 0, 0, 0, 0, null]]]
+    ["Т4", [["A", "А", 0, 0, 0, 2, 0, null], ["108", "Не 0108", 0, 0, 0, 2, 0, null]]],
+    ["Т5", [["A", "А", 0, 0, 0, 2, 0, null]]]
   ]);
   const result = await buildOpeningStockTransfer({ files: [file], outDir: dir });
   assert.equal(result.stats.units, 3);
-  const totals = ["Т4", "Т5"].map(point =>
-    result.lines.filter(line => line.to === point).reduce((sum, line) => sum + line.qty, 0));
-  assert.deepEqual(totals.sort(), [1, 2]);
   assert.deepEqual([...new Set(result.lines.map(line => line.from))].sort(), ["Т1", "Т2", "Т3"]);
+  assert.ok(result.lines.every(line => line.to === "Т4" && line.qty === 1 && line.alternatives === "Т5"));
   assert.ok(result.lines.every(line => line.sku.trim().toUpperCase() === "A"));
+  assert.equal(result.stats.noDestination, 1, "0108 и 108 — разные артикулы");
+
+  const ordered = await buildOpeningStockTransfer({ query: "перенеси из начала с Т1 на Т5, Т4", files: [file], outDir: dir });
+  assert.deepEqual(ordered.lines.map(({ from, to, qty }) => ({ from, to, qty })),
+    [{ from: "Т1", to: "Т5", qty: 1 }]);
 });
 
 test("opening transfers reject missing columns and invalid quantities instead of assuming zero", async t => {
@@ -231,9 +232,9 @@ test("an empty shop subtotal starts its own block instead of borrowing the previ
   sheet.addRow(HEADER);
   sheet.addRow(["Номенклатура.Артикул", "Номенклатура.Найменування"]);
   sheet.addRow(["Т1", "", 3, 0, 0, 0, 0, 3]);
-  sheet.addRow(["A", "Товар", 3, 0, 0, 0, 0, 3]);
+  sheet.addRow(["A", "Товар", 3, 0, 0, null, 0, 3]);
   sheet.addRow(["Toppers Інстаграм"]);
-  sheet.addRow(["A", "Товар"]);
+  sheet.addRow(["A", "Товар", null, null, null, 1, null, null]);
   await book.xlsx.writeFile(file);
   assert.equal(looksLikeSectionRow(["Toppers Інстаграм"]), true);
   assert.equal(looksLikeSectionRow(["Т2"]), true);
@@ -254,17 +255,17 @@ test("opening transfers deduplicate snapshots and reject conflicting pairs", asy
   await writeReport(oldFile, [["Toppers 01 Lviv", [["A", "Товар", 50, 0, 0, 0, 0, 50]]]]);
   await writeReport(newFile, [
     ["Т1", [
-      ["A", "Товар", 3, 0, 0, 0, 0, 3],
-      ["A", "Товар", 3, 0, 0, 0, 0, 3],
-      ["B", "Конфликт", 4, 0, 0, 0, 0, 4],
+      ["A", "Товар", 3, 0, 0, null, 0, 3],
+      ["A", "Товар", 3, 0, 0, null, 0, 3],
+      ["B", "Конфликт", 4, 0, 0, null, 0, 4],
       ["B", "Конфликт", 4, 0, 1, 1, 0, 3],
-      ["C", "Конфликт получателя", 4, 0, 0, 0, 0, 4]
+      ["C", "Конфликт получателя", 4, 0, 0, null, 0, 4]
     ]],
     ["Т2", [
-      ["A", "Товар", 0, 0, 0, 0, 0, null],
-      ["B", "Конфликт", 0, 0, 0, 0, 0, null],
-      ["C", "Конфликт получателя", 0, 0, 0, 0, 0, null],
-      ["C", "Конфликт получателя", 0, 0, 0, 0, 0, 1]
+      ["A", "Товар", 0, 0, 0, 1, 0, null],
+      ["B", "Конфликт", 0, 0, 0, 1, 0, null],
+      ["C", "Конфликт получателя", 0, 0, 0, 1, 0, null],
+      ["C", "Конфликт получателя", 0, 0, 0, 1, 0, 1]
     ]]
   ]);
   fs.utimesSync(oldFile, new Date("2026-01-01"), new Date("2026-01-01"));
@@ -281,7 +282,7 @@ test("opening-stock command routes through the shared CLI and Telegram agent wit
   const file = path.join(dir, "report.xlsx");
   await writeReport(file, [
     ["Т1", [["A", "Товар", 2, 0, 0, null, 0, 2]]],
-    ["Т2", [["A", "Товар", 0, 0, 0, null, 0, null]]]
+    ["Т2", [["A", "Товар", 0, 0, 0, 1, 0, null]]]
   ]);
   t.mock.method(globalThis, "fetch", () => { throw new Error("Этому сценарию сеть не нужна"); });
   const phrases = [
